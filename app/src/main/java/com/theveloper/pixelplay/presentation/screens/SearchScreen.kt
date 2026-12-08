@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +74,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.DockedSearchBar
 import androidx.compose.material3.SearchBarDefaults
 import androidx.compose.material3.Text
@@ -269,6 +271,14 @@ fun SearchScreen(
     val deezloadDownloadProgress by deezloadViewModel.downloadProgress.collectAsStateWithLifecycle()
     val deezloadActiveDownloadId by deezloadViewModel.activeDownloadId.collectAsStateWithLifecycle()
     val isTelegramReady by deezloadViewModel.isTelegramReady.collectAsStateWithLifecycle()
+    val deezloadDownloadFolder by deezloadViewModel.downloadFolderDisplayName.collectAsStateWithLifecycle()
+    val deezloadFolderPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            deezloadViewModel.setCustomDownloadFolder(selectedUri)
+        }
+    }
 
     val searchScreenMode by remember {
         derivedStateOf {
@@ -647,6 +657,8 @@ fun SearchScreen(
                                     deezloadSearchResults = deezloadSearchResults,
                                     deezloadActiveDownloadId = deezloadActiveDownloadId,
                                     deezloadDownloadProgress = deezloadDownloadProgress,
+                                    deezloadDownloadFolder = deezloadDownloadFolder,
+                                    onSelectDownloadFolder = { deezloadFolderPickerLauncher.launch(null) },
                                     deezloadViewModel = deezloadViewModel,
                                     isSelectionMode = isSongSelectionMode,
                                     selectedSongIds = selectedSongIds,
@@ -1143,6 +1155,8 @@ fun SearchResultsList(
     deezloadSearchResults: List<DeezloadSearchResult>,
     deezloadActiveDownloadId: String?,
     deezloadDownloadProgress: DeezloadDownloadProgress?,
+    deezloadDownloadFolder: String = "",
+    onSelectDownloadFolder: () -> Unit = {},
     deezloadViewModel: DeezloadViewModel,
     isSelectionMode: Boolean = false,
     selectedSongIds: Set<String> = emptySet(),
@@ -1408,7 +1422,40 @@ fun SearchResultsList(
         if (isTelegramReady) {
             if (deezloadSearchResults.isNotEmpty() || isDeezloadSearching || deezloadSearchError != null) {
                 item(key = "header_deezload") {
-                    SearchResultSectionHeader(title = "Descargar (Online)")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        SearchResultSectionHeader(title = "Descargar (Online)")
+                        Surface(
+                            onClick = onSelectDownloadFolder,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.rounded_folder_24),
+                                    contentDescription = "Elegir carpeta de descarga",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = deezloadDownloadFolder.ifBlank { "Carpeta" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

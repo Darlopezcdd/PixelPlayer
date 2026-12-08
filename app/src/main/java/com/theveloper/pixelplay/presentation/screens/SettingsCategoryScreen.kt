@@ -77,6 +77,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -210,6 +211,17 @@ fun SettingsCategoryScreen(
     
     // State Collection (Duplicated from SettingsScreen for now to ensure functionality)
     val uiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
+    val deezloadDownloadFolderLabel by settingsViewModel.deezloadDownloadFolderLabel.collectAsStateWithLifecycle()
+    val deezloadDownloadTreeUri by settingsViewModel.deezloadDownloadTreeUri.collectAsStateWithLifecycle()
+    val deezloadFolderPickerLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            settingsViewModel.setDeezloadDownloadFolder(selectedUri)
+            val label = com.theveloper.pixelplay.data.telegram.DeezloadDownloadPathHelper.formatDisplayPath(selectedUri.toString())
+            Toast.makeText(context, "Carpeta de descargas: $label", Toast.LENGTH_SHORT).show()
+        }
+    }
     val currentAiApiKey by settingsViewModel.currentAiApiKey.collectAsStateWithLifecycle()
     val currentAiModel by settingsViewModel.currentAiModel.collectAsStateWithLifecycle()
     val currentAiSystemPrompt by settingsViewModel.currentAiSystemPrompt.collectAsStateWithLifecycle()
@@ -427,6 +439,30 @@ fun SettingsCategoryScreen(
                                         settingsViewModel.openExplorer()
                                     }
                                 )
+                                SettingsItem(
+                                    title = "Carpeta de descargas (Deezload)",
+                                    subtitle = if (deezloadDownloadTreeUri.isNullOrBlank()) {
+                                        "Predeterminada: $deezloadDownloadFolderLabel (toca para cambiar)"
+                                    } else {
+                                        "Personalizada: $deezloadDownloadFolderLabel"
+                                    },
+                                    leadingIcon = { Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary) },
+                                    trailingIcon = { Icon(Icons.Rounded.ChevronRight, "Elegir carpeta", tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                                    onClick = {
+                                        deezloadFolderPickerLauncher.launch(null)
+                                    }
+                                )
+                                if (!deezloadDownloadTreeUri.isNullOrBlank()) {
+                                    SettingsItem(
+                                        title = "Restablecer carpeta de descargas",
+                                        subtitle = "Volver a Music/PixelPlayer Downloads",
+                                        leadingIcon = { Icon(Icons.Rounded.Refresh, null, tint = MaterialTheme.colorScheme.secondary) },
+                                        onClick = {
+                                            settingsViewModel.setDeezloadDownloadFolder(null)
+                                            Toast.makeText(context, "Carpeta de descargas restablecida", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                }
                                 SettingsItem(
                                     title = stringResource(R.string.settings_artists_title),
                                     subtitle = stringResource(R.string.settings_artists_subtitle),

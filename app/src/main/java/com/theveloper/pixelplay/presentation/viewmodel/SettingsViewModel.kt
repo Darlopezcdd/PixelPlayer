@@ -301,6 +301,33 @@ class SettingsViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
+    val deezloadDownloadTreeUri: StateFlow<String?> = userPreferencesRepository
+        .deezloadDownloadTreeUriFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
+
+    val deezloadDownloadFolderLabel: StateFlow<String> = deezloadDownloadTreeUri
+        .map { com.theveloper.pixelplay.data.telegram.DeezloadDownloadPathHelper.formatDisplayPath(it) }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000L),
+            com.theveloper.pixelplay.data.telegram.DeezloadDownloadPathHelper.DEFAULT_DISPLAY_LABEL
+        )
+
+    fun setDeezloadDownloadFolder(treeUri: Uri?) {
+        viewModelScope.launch {
+            if (treeUri != null) {
+                runCatching {
+                    val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    context.contentResolver.takePersistableUriPermission(treeUri, flags)
+                }
+                userPreferencesRepository.setDeezloadDownloadTreeUri(treeUri.toString())
+            } else {
+                userPreferencesRepository.setDeezloadDownloadTreeUri(null)
+            }
+        }
+    }
+
     // Generation Parameters
     val aiTemperature: StateFlow<Float> = aiPreferencesRepository.aiTemperature
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0.7f)

@@ -3,9 +3,12 @@ package com.theveloper.pixelplay.data.telegram
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import com.theveloper.pixelplay.data.preferences.UserPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -28,7 +31,8 @@ import kotlin.coroutines.resume
 @Singleton
 class DeezloadBotService @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val clientManager: TelegramClientManager
+    private val clientManager: TelegramClientManager,
+    private val userPreferencesRepository: UserPreferencesRepository
 ) {
     companion object {
         const val BOT_USERNAME = "deezload2bot"
@@ -362,6 +366,52 @@ class DeezloadBotService @Inject constructor(
             val baseName = "$safeArtist - $safeTitle"
             val fileName = "$baseName.$extension"
 
+            val customTreeUriString = runCatching {
+                userPreferencesRepository.deezloadDownloadTreeUriFlow.first()
+            }.getOrNull()
+
+            if (!customTreeUriString.isNullOrBlank()) {
+                val customSavedPath = runCatching {
+                    val treeUri = Uri.parse(customTreeUriString)
+                    val treeDir = DocumentFile.fromTreeUri(context, treeUri)
+                        ?: throw IllegalStateException("No se pudo abrir la carpeta personalizada")
+                    if (!treeDir.exists() || !treeDir.canWrite()) {
+                        throw IllegalStateException("Sin permiso de escritura en la carpeta personalizada")
+                    }
+
+                    var targetName = fileName
+                    var suffix = 1
+                    while (treeDir.findFile(targetName) != null) {
+                        targetName = "$baseName ($suffix).$extension"
+                        suffix++
+                    }
+
+                    val createdDoc = treeDir.createFile(resolvedMimeType, targetName)
+                        ?: throw IllegalStateException("No se pudo crear el archivo en la carpeta seleccionada")
+                    val outStream = context.contentResolver.openOutputStream(createdDoc.uri)
+                        ?: throw IllegalStateException("No se pudo abrir flujo de escritura")
+
+                    sourceFile.inputStream().use { input ->
+                        outStream.use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+
+                    val actualName = createdDoc.name ?: targetName
+                    val realDir = DeezloadDownloadPathHelper.resolvePrimaryStorageDirectory(treeUri)
+                    val resolvedPath = realDir?.let { File(it, actualName).absolutePath }
+                        ?: createdDoc.uri.toString()
+                    Timber.d("Saved to custom SAF folder: $resolvedPath")
+                    resolvedPath
+                }.onFailure { e ->
+                    Timber.w(e, "Custom SAF folder write failed; falling back to default Music folder")
+                }.getOrNull()
+
+                if (customSavedPath != null) {
+                    return@withContext customSavedPath
+                }
+            }
+
             val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
             val downloadDir = File(musicDir, DOWNLOAD_DIR_NAME)
 
@@ -461,6 +511,7 @@ class DeezloadBotService @Inject constructor(
      * MediaStore and gets picked up by the next library sync.
      */
     private suspend fun scanFile(path: String, mimeType: String) {
+        if (path.startsWith("content://")) return
         suspendCancellableCoroutine { continuation ->
             MediaScannerConnection.scanFile(
                 context,

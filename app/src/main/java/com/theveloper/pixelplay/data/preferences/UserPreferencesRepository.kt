@@ -132,6 +132,7 @@ class UserPreferencesRepository @Inject constructor(
         val IS_FOLDER_FILTER_ACTIVE = booleanPreferencesKey("is_folder_filter_active")
         val IS_FOLDERS_PLAYLIST_VIEW = booleanPreferencesKey("is_folders_playlist_view")
         val SHOW_TELEGRAM_CLOUD_PLAYLISTS = booleanPreferencesKey("show_telegram_cloud_playlists")
+        val DEEZLOAD_DOWNLOAD_TREE_URI = stringPreferencesKey("deezload_download_tree_uri")
         val HIDE_LOCAL_MEDIA = booleanPreferencesKey("hide_local_media")
         val TELEGRAM_TOPIC_DISPLAY_MODE = stringPreferencesKey("telegram_topic_display_mode")
         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
@@ -1357,6 +1358,21 @@ suspend fun markDirectoryRulesVersionApplied(version: Int) {
                         ?.let { preferences[androidx.datastore.preferences.core.doublePreferencesKey(entry.key)] = it }
                     "string_set" -> entry.stringSetValue?.let { preferences[stringSetPreferencesKey(entry.key)] = it }
                 }
+            }
+        }
+    }
+
+    // ─── Deezload Custom Download Folder ───────────────────────────────────────
+
+    val deezloadDownloadTreeUriFlow: Flow<String?> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.DEEZLOAD_DOWNLOAD_TREE_URI] }
+
+    suspend fun setDeezloadDownloadTreeUri(uriString: String?) {
+        dataStore.edit { preferences ->
+            if (uriString.isNullOrBlank()) {
+                preferences.remove(PreferencesKeys.DEEZLOAD_DOWNLOAD_TREE_URI)
+            } else {
+                preferences[PreferencesKeys.DEEZLOAD_DOWNLOAD_TREE_URI] = uriString
             }
         }
     }

@@ -1,12 +1,21 @@
 package com.theveloper.pixelplay.presentation.viewmodel
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.theveloper.pixelplay.data.preferences.UserPreferencesRepository
 import com.theveloper.pixelplay.data.telegram.DeezloadBotService
+import com.theveloper.pixelplay.data.telegram.DeezloadDownloadPathHelper
 import com.theveloper.pixelplay.data.telegram.DeezloadDownloadProgress
 import com.theveloper.pixelplay.data.telegram.DeezloadSearchResult
 import com.theveloper.pixelplay.data.telegram.TelegramRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -24,8 +33,10 @@ import javax.inject.Inject
 
 @HiltViewModel
 class DeezloadViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val deezloadBotService: DeezloadBotService,
-    private val telegramRepository: TelegramRepository
+    private val telegramRepository: TelegramRepository,
+    private val userPreferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
     // ─── Search State ─────────────────────────────────────────────────────────
@@ -60,6 +71,50 @@ class DeezloadViewModel @Inject constructor(
 
     private val _toastEvent = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val toastEvent = _toastEvent.asSharedFlow()
+
+    // ─── Custom Download Folder ───────────────────────────────────────────────
+
+    val downloadFolderDisplayName: StateFlow<String> = userPreferencesRepository
+        .deezloadDownloadTreeUriFlow
+        .map { DeezloadDownloadPathHelper.formatDisplayPath(it) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = DeezloadDownloadPathHelper.DEFAULT_DISPLAY_LABEL
+        )
+
+    val hasCustomDownloadFolder: StateFlow<Boolean> = userPreferencesRepository
+        .deezloadDownloadTreeUriFlow
+        .map { !it.isNullOrBlank() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = false
+        )
+
+    fun setCustomDownloadFolder(treeUri: Uri?) {
+        viewModelScope.launch {
+            if (treeUri != null) {
+                runCatching {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    context.contentResolver.takePersistableUriPermission(treeUri, flags)
+                }.onFailure { e ->
+                    Timber.w(e, "Failed to persist URI permission for $treeUri")
+                }
+                userPreferencesRepository.setDeezloadDownloadTreeUri(treeUri.toString())
+                val label = DeezloadDownloadPathHelper.formatDisplayPath(treeUri.toString())
+                _toastEvent.tryEmit("Carpeta de descargas: $label")
+            }
+        }
+    }
+
+    fun resetDownloadFolder() {
+        viewModelScope.launch {
+            userPreferencesRepository.setDeezloadDownloadTreeUri(null)
+            _toastEvent.tryEmit("Carpeta restablecida: ${DeezloadDownloadPathHelper.DEFAULT_DISPLAY_LABEL}")
+        }
+    }
 
     // ─── Internal ─────────────────────────────────────────────────────────────
 
