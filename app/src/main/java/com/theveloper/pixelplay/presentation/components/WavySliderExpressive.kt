@@ -32,6 +32,8 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
+import kotlinx.coroutines.delay
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -122,8 +124,23 @@ fun WavySliderExpressive(
         animationSpec = tween(250, easing = FastOutSlowInEasing),
         label = "ThumbInteractionAnim"
     )
+    // Feed target amplitude directly to LinearWavyProgressIndicator and stop waveSpeed once
+    // flat so a paused full player doesn't wake the CPU/GPU at display refresh rate.
+    val waveAmplitudeTarget = if (enabled && isPlaying && !isInteracting) 1f else 0f
+    var isWaveStopped by remember { mutableStateOf(waveAmplitudeTarget == 0f) }
+    LaunchedEffect(waveAmplitudeTarget) {
+        if (waveAmplitudeTarget > 0f) {
+            isWaveStopped = false
+        } else if (!isWaveStopped) {
+            val durationScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+            delay((1_500L * durationScale).toLong())
+            isWaveStopped = true
+        }
+    }
+    val indicatorWaveSpeed = if (waveAmplitudeTarget > 0f || !isWaveStopped) waveSpeed else 0.dp
+
     val animatedAmplitude by animateFloatAsState(
-        targetValue = if (enabled && isPlaying && !isInteracting) 1f else 0f,
+        targetValue = waveAmplitudeTarget,
         animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
         label = "amplitude"
     )
@@ -246,9 +263,9 @@ fun WavySliderExpressive(
                 trackStroke = stroke,
                 gapSize = 2f * dynamicGapSize.value * (1.0f + 0.1573f * animatedAmplitude * animatedAmplitude),
                 stopSize = 3.dp,
-                amplitude = { progress -> if (progress > 0f) animatedAmplitude else 0f },
+                amplitude = { progress -> if (progress > 0f) waveAmplitudeTarget else 0f },
                 wavelength = wavelength,
-                waveSpeed = waveSpeed
+                waveSpeed = indicatorWaveSpeed
             )
         } else {
             Spacer(modifier = Modifier.fillMaxWidth().height(containerHeight))

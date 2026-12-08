@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 
 // Curva Emphasized oficial de Material 3 (la que usan los Pixel contemporáneos)
 val M3EmphasizedEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
-const val AOSP_TRANSITION_DURATION = 350
+const val AOSP_TRANSITION_DURATION = 260
 
 // Equivale a sud_slide_next_in
 fun aospSharedAxisEnter(): EnterTransition {
@@ -75,7 +75,7 @@ private val EmphasizedAccelerateEasing = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f
 
 // Base duration designed for 1x animation scale — looks good at full speed,
 // still smooth at 0.5x (system halves it to ~225 ms).
-const val TRANSITION_DURATION = 450
+const val TRANSITION_DURATION = 280
 
 // Push: Enter from Right — slides in 50% of screen width + slight scale up (mirrors popExit's weight)
 // Fade uses an accelerate-style curve so alpha stays low while slide does its work,

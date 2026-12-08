@@ -677,6 +677,33 @@ private class Strategy(
         return lerp(steps[range.fromStepIndex], steps[range.toStepIndex], range.steppedInterpolation)
     }
 
+    // CarouselPageSize writes a fresh Strategy into state on every pager measure, and that same
+    // measure reads it back. Without value equality every write counts as a change and causes
+    // continuous 60/120fps re-measures after scrolling settles, draining battery and lagging UI.
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is Strategy) return false
+        if (!isValid && !other.isValid) return true
+        return isValid == other.isValid &&
+            availableSpace == other.availableSpace &&
+            itemSpacing == other.itemSpacing &&
+            beforeContentPadding == other.beforeContentPadding &&
+            afterContentPadding == other.afterContentPadding &&
+            defaultKeylines == other.defaultKeylines &&
+            startKeylineSteps == other.startKeylineSteps &&
+            endKeylineSteps == other.endKeylineSteps
+    }
+
+    override fun hashCode(): Int {
+        if (!isValid) return isValid.hashCode()
+        var result = availableSpace.hashCode()
+        result = 31 * result + itemSpacing.hashCode()
+        result = 31 * result + beforeContentPadding.hashCode()
+        result = 31 * result + afterContentPadding.hashCode()
+        result = 31 * result + defaultKeylines.hashCode()
+        return result
+    }
+
     companion object {
         val Empty = Strategy(
             defaultKeylines = KeylineList.Empty,
@@ -753,6 +780,16 @@ private class KeylineList internal constructor(keylines: List<Keyline>) : List<K
     fun getKeylineAfter(unadjustedOffset: Float): Keyline {
         return firstOrNull { it.unadjustedOffset >= unadjustedOffset } ?: last()
     }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is KeylineList) return false
+        if (size != other.size) return false
+        for (i in indices) if (this[i] != other[i]) return false
+        return true
+    }
+
+    override fun hashCode(): Int = fold(0) { result, keyline -> 31 * result + keyline.hashCode() }
 
     companion object { val Empty = KeylineList(emptyList()) }
 }
