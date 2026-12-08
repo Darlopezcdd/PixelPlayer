@@ -22,7 +22,13 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -117,7 +123,9 @@ class ConnectivityStateHolder @Inject constructor(
     private var audioDeviceCallback: android.media.AudioDeviceCallback? = null
 
     private var isInitialized = false
-    private val discoveredBluetoothAudioDevices = linkedMapOf<String, BluetoothAudioDeviceState>()
+    private val discoveredBluetoothAudioDevices = ConcurrentHashMap<String, BluetoothAudioDeviceState>()
+    private val connectivityIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var updateAudioDevicesJob: Job? = null
 
     /**
      * Initialize connectivity monitoring. Should be called once from ViewModel.
@@ -275,6 +283,13 @@ class ConnectivityStateHolder @Inject constructor(
     }
 
     private fun updateAudioDevices() {
+        updateAudioDevicesJob?.cancel()
+        updateAudioDevicesJob = connectivityIoScope.launch {
+            updateAudioDevicesOnIo()
+        }
+    }
+
+    private fun updateAudioDevicesOnIo() {
         updateBluetoothEnabledState()
         if (!_isBluetoothEnabled.value) {
             discoveredBluetoothAudioDevices.clear()

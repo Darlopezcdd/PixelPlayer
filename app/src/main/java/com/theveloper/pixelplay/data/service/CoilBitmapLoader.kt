@@ -24,7 +24,7 @@ class CoilBitmapLoader(private val context: Context, private val scope: Coroutin
     companion object {
         // Large enough for lock screen / media surfaces, but bounded so we never hand
         // unbounded original artwork to MediaSession/SystemUI IPC.
-        private const val MAX_NOTIFICATION_ARTWORK_SIZE_PX = 1024
+        private const val MAX_NOTIFICATION_ARTWORK_SIZE_PX = 512
     }
 
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {

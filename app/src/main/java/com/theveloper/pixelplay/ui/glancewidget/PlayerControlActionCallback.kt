@@ -5,11 +5,38 @@ import android.content.Intent
 import android.os.Build
 import androidx.annotation.OptIn
 import androidx.glance.GlanceId
+import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionStartService
 import androidx.media3.common.util.UnstableApi
 import com.theveloper.pixelplay.data.service.MusicService
 import timber.log.Timber
+
+/**
+ * Creates a direct [PendingIntent.getForegroundService]-backed Glance [Action] for widget buttons.
+ * Unlike `actionRunCallback`, this avoids hopping through `ActionCallbackBroadcastReceiver` and a
+ * background coroutine, preserving Android 12-16's explicit AppWidget Foreground Service exemption
+ * even when the app process was killed or cached hours earlier.
+ */
+@OptIn(UnstableApi::class)
+fun widgetServiceAction(
+    context: Context,
+    action: String,
+    songId: Long? = null
+): Action {
+    val serviceIntent = Intent(context, MusicService::class.java).apply {
+        this.action = action
+        putExtra(MusicService.EXTRA_FORCE_FOREGROUND_ON_START, true)
+        if (songId != null) {
+            putExtra("song_id", songId)
+        }
+    }
+    return actionStartService(
+        intent = serviceIntent,
+        isForegroundService = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+    )
+}
 
 class PlayerControlActionCallback : ActionCallback {
     private val TAG = "PlayerControlCallback"
@@ -30,30 +57,21 @@ class PlayerControlActionCallback : ActionCallback {
 
         val serviceIntent = Intent(context, MusicService::class.java).apply {
             this.action = action
+            putExtra(MusicService.EXTRA_FORCE_FOREGROUND_ON_START, true)
             if (action == PlayerActions.PLAY_FROM_QUEUE) {
                 val songId = parameters[PlayerActions.songIdKey]
                 if (songId != null) {
                     putExtra("song_id", songId)
                 } else {
                     Timber.tag(TAG).w("PLAY_FROM_QUEUE action received but no songId found.")
-                    return // No hacer nada si no hay ID de canción
+                    return
                 }
             }
         }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    context.startService(serviceIntent)
-                } catch (e: IllegalStateException) {
-                    Timber.tag(TAG).w(
-                        e,
-                        "startService denied in background for action %s; retrying as foreground service",
-                        action
-                    )
-                    serviceIntent.putExtra(MusicService.EXTRA_FORCE_FOREGROUND_ON_START, true)
-                    context.startForegroundService(serviceIntent)
-                }
+                context.startForegroundService(serviceIntent)
             } else {
                 context.startService(serviceIntent)
             }

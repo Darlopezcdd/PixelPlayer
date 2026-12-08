@@ -174,10 +174,9 @@ fun PreviousButton(
     iconSize: Dp = 20.dp
 ) {
     val context = LocalContext.current
-    val params = actionParametersOf(PlayerActions.key to PlayerActions.PREVIOUS)
     WidgetIconButton(
         modifier = modifier,
-        action = actionRunCallback<PlayerControlActionCallback>(params),
+        action = widgetServiceAction(context, PlayerActions.PREVIOUS),
         backgroundColor = backgroundColor,
         iconColor = iconColor,
         imageProvider = ImageProvider(R.drawable.rounded_skip_previous_filled_24),
@@ -196,10 +195,9 @@ fun NextButton(
     iconSize: Dp = 20.dp
 ) {
     val context = LocalContext.current
-    val params = actionParametersOf(PlayerActions.key to PlayerActions.NEXT)
     WidgetIconButton(
         modifier = modifier,
-        action = actionRunCallback<PlayerControlActionCallback>(params),
+        action = widgetServiceAction(context, PlayerActions.NEXT),
         backgroundColor = backgroundColor,
         iconColor = iconColor,
         imageProvider = ImageProvider(R.drawable.rounded_skip_next_filled_24),
@@ -219,10 +217,9 @@ fun PlayPauseButton(
     iconSize: Dp = 22.dp
 ) {
     val context = LocalContext.current
-    val params = actionParametersOf(PlayerActions.key to PlayerActions.PLAY_PAUSE)
     WidgetIconButton(
         modifier = modifier,
-        action = actionRunCallback<PlayerControlActionCallback>(params),
+        action = widgetServiceAction(context, PlayerActions.PLAY_PAUSE),
         backgroundColor = backgroundColor,
         iconColor = iconColor,
         imageProvider = ImageProvider(
@@ -245,10 +242,9 @@ fun ShuffleButton(
     cornerRadius: Dp
 ) {
     val context = LocalContext.current
-    val params = actionParametersOf(PlayerActions.key to PlayerActions.SHUFFLE)
     WidgetIconButton(
         modifier = modifier,
-        action = actionRunCallback<PlayerControlActionCallback>(params),
+        action = widgetServiceAction(context, PlayerActions.SHUFFLE),
         backgroundColor = backgroundColor,
         iconColor = iconColor,
         imageProvider = ImageProvider(R.drawable.rounded_shuffle_24),
@@ -266,10 +262,9 @@ fun RepeatButton(
     cornerRadius: Dp
 ) {
     val context = LocalContext.current
-    val params = actionParametersOf(PlayerActions.key to PlayerActions.REPEAT)
     WidgetIconButton(
         modifier = modifier,
-        action = actionRunCallback<PlayerControlActionCallback>(params),
+        action = widgetServiceAction(context, PlayerActions.REPEAT),
         backgroundColor = backgroundColor,
         iconColor = iconColor,
         imageProvider = ImageProvider(iconRes),

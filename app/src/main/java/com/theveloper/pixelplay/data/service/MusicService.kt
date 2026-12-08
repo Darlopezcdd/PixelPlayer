@@ -599,10 +599,13 @@ class MusicService : MediaLibraryService() {
                 val sessionCommandsBuilder = SessionCommands.Builder()
                     .addSessionCommands(defaultResult.availableSessionCommands.commands)
                 customCommands.forEach { sessionCommandsBuilder.add(it) }
-                grantArtworkUriPermissions(
-                    controller.packageName,
-                    listOfNotNull(session.player.currentMediaItem)
-                )
+                val currentItem = session.player.currentMediaItem
+                if (currentItem != null && controller.packageName != packageName) {
+                    val targetPkg = controller.packageName
+                    serviceScope.launch(Dispatchers.IO) {
+                        grantArtworkUriPermissions(targetPkg, listOf(currentItem))
+                    }
+                }
 
                 // Diagnostics: record external controllers (Android Auto, Wear, other apps)
                 // so the performance report can correlate lag with their artwork/queue demands.
@@ -623,9 +626,18 @@ class MusicService : MediaLibraryService() {
                     )
                 }
 
+                // Only expose the full timeline to our own in-app MediaController so external
+                // Bluetooth AVRCP / system controllers never trigger huge setQueue Binder storms.
+                val availablePlayerCommands = if (controllerPackage.startsWith(APP_PACKAGE_PREFIX)) {
+                    defaultResult.availablePlayerCommands
+                } else {
+                    defaultResult.availablePlayerCommands.buildUpon()
+                        .remove(Player.COMMAND_GET_TIMELINE)
+                        .build()
+                }
                 return MediaSession.ConnectionResult.accept(
                     sessionCommandsBuilder.build(),
-                    defaultResult.availablePlayerCommands
+                    availablePlayerCommands
                 )
             }
 
@@ -1180,22 +1192,27 @@ class MusicService : MediaLibraryService() {
             startTemporaryForegroundForCommand()
         }
 
+        if (needsTemporaryForeground || isMediaButtonIntent) {
+            isPlaybackUnloadInProgress = false
+        }
+
         if (isMediaButtonIntent && (mediaSession?.player ?: engine.masterPlayer).mediaItemCount == 0) {
             pendingExternalPlayRequest = true
         }
+
+        var externalCommandJob: Job? = null
 
         intent?.action?.let { action ->
             Timber.tag(TAG).d("onStartCommand widget action: %s", action)
             val player = mediaSession?.player ?: engine.masterPlayer
             when (action) {
                 PlayerActions.PLAY_PAUSE -> {
-                    val restoreJob = playbackSnapshotRestoreJob
-                    if (player.mediaItemCount == 0 && restoreJob?.isActive == true) {
+                    if (player.mediaItemCount == 0) {
                         pendingExternalPlayRequest = true
-                        serviceScope.launch {
-                            restoreJob.join()
+                        externalCommandJob = serviceScope.launch {
+                            val loaded = ensureQueueLoadedForExternalPlayback()
                             val activePlayer = mediaSession?.player ?: engine.masterPlayer
-                            if (activePlayer.mediaItemCount > 0 && !activePlayer.playWhenReady) {
+                            if (loaded && activePlayer.mediaItemCount > 0) {
                                 if (activePlayer.playbackState == Player.STATE_IDLE) {
                                     activePlayer.prepare()
                                 }
@@ -1214,35 +1231,51 @@ class MusicService : MediaLibraryService() {
                     }
                 }
                 PlayerActions.NEXT -> {
-                    val restoreJob = playbackSnapshotRestoreJob
-                    if (player.mediaItemCount == 0 && restoreJob?.isActive == true) {
-                        serviceScope.launch {
-                            restoreJob.join()
+                    if (player.mediaItemCount == 0) {
+                        pendingExternalPlayRequest = true
+                        externalCommandJob = serviceScope.launch {
+                            val loaded = ensureQueueLoadedForExternalPlayback()
                             val activePlayer = mediaSession?.player ?: engine.masterPlayer
-                            if (activePlayer.playbackState == Player.STATE_IDLE) {
-                                activePlayer.prepare()
+                            if (loaded && activePlayer.mediaItemCount > 0) {
+                                if (activePlayer.playbackState == Player.STATE_IDLE) {
+                                    activePlayer.prepare()
+                                }
+                                activePlayer.seekToNext()
+                                activePlayer.playWhenReady = true
                             }
-                            activePlayer.seekToNext()
+                            pendingExternalPlayRequest = false
+                            mediaSession?.let { refreshMediaSessionUi(it) }
                             widgetUpdateManager.requestFullUpdate(true)
                         }
                     } else {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
                         player.seekToNext()
                         widgetUpdateManager.requestFullUpdate(true)
                     }
                 }
                 PlayerActions.PREVIOUS -> {
-                    val restoreJob = playbackSnapshotRestoreJob
-                    if (player.mediaItemCount == 0 && restoreJob?.isActive == true) {
-                        serviceScope.launch {
-                            restoreJob.join()
+                    if (player.mediaItemCount == 0) {
+                        pendingExternalPlayRequest = true
+                        externalCommandJob = serviceScope.launch {
+                            val loaded = ensureQueueLoadedForExternalPlayback()
                             val activePlayer = mediaSession?.player ?: engine.masterPlayer
-                            if (activePlayer.playbackState == Player.STATE_IDLE) {
-                                activePlayer.prepare()
+                            if (loaded && activePlayer.mediaItemCount > 0) {
+                                if (activePlayer.playbackState == Player.STATE_IDLE) {
+                                    activePlayer.prepare()
+                                }
+                                activePlayer.seekToPrevious()
+                                activePlayer.playWhenReady = true
                             }
-                            activePlayer.seekToPrevious()
+                            pendingExternalPlayRequest = false
+                            mediaSession?.let { refreshMediaSessionUi(it) }
                             widgetUpdateManager.requestFullUpdate(true)
                         }
                     } else {
+                        if (player.playbackState == Player.STATE_IDLE) {
+                            player.prepare()
+                        }
                         player.seekToPrevious()
                         widgetUpdateManager.requestFullUpdate(true)
                     }
@@ -1265,16 +1298,40 @@ class MusicService : MediaLibraryService() {
                 PlayerActions.PLAY_FROM_QUEUE -> {
                     val songId = intent.getLongExtra("song_id", -1L)
                     if (songId != -1L) {
-                        val timeline = player.currentTimeline
-                        if (!timeline.isEmpty) {
-                            val window = Timeline.Window()
-                            for (i in 0 until timeline.windowCount) {
-                                timeline.getWindow(i, window)
-                                if (window.mediaItem.mediaId.toLongOrNull() == songId) {
-                                    player.seekTo(i, C.TIME_UNSET)
-                                    player.prepare()
-                                    player.play()
-                                    break
+                        if (player.mediaItemCount == 0) {
+                            pendingExternalPlayRequest = true
+                            externalCommandJob = serviceScope.launch {
+                                val loaded = ensureQueueLoadedForExternalPlayback()
+                                val activePlayer = mediaSession?.player ?: engine.masterPlayer
+                                if (loaded && activePlayer.mediaItemCount > 0) {
+                                    val timeline = activePlayer.currentTimeline
+                                    val window = Timeline.Window()
+                                    for (i in 0 until timeline.windowCount) {
+                                        timeline.getWindow(i, window)
+                                        if (window.mediaItem.mediaId.toLongOrNull() == songId) {
+                                            activePlayer.seekTo(i, C.TIME_UNSET)
+                                            break
+                                        }
+                                    }
+                                    activePlayer.prepare()
+                                    activePlayer.play()
+                                }
+                                pendingExternalPlayRequest = false
+                                mediaSession?.let { refreshMediaSessionUi(it) }
+                                widgetUpdateManager.requestFullUpdate(true)
+                            }
+                        } else {
+                            val timeline = player.currentTimeline
+                            if (!timeline.isEmpty) {
+                                val window = Timeline.Window()
+                                for (i in 0 until timeline.windowCount) {
+                                    timeline.getWindow(i, window)
+                                    if (window.mediaItem.mediaId.toLongOrNull() == songId) {
+                                        player.seekTo(i, C.TIME_UNSET)
+                                        player.prepare()
+                                        player.play()
+                                        break
+                                    }
                                 }
                             }
                         }
@@ -1309,10 +1366,12 @@ class MusicService : MediaLibraryService() {
         val startCommandResult = super.onStartCommand(intent, flags, startId)
         if (needsTemporaryForeground || startedTemporaryForegroundInOnCreate) {
             val restoreJob = playbackSnapshotRestoreJob
-            if (restoreJob?.isActive == true || pendingExternalPlayRequest || isMediaButtonIntent) {
+            val cmdJob = externalCommandJob
+            if (cmdJob?.isActive == true || restoreJob?.isActive == true || pendingExternalPlayRequest || isMediaButtonIntent) {
                 serviceScope.launch {
+                    cmdJob?.join()
                     restoreJob?.join()
-                    delay(1_500L)
+                    delay(2_000L)
                     pendingExternalPlayRequest = false
                     if (mediaSession?.player?.hasForegroundPlaybackIntent() != true) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1868,6 +1927,45 @@ class MusicService : MediaLibraryService() {
             repeatMode = safeRepeatMode,
             shuffleEnabled = isManualShuffleEnabled,
         )
+    }
+
+    /**
+     * Guarantees the player has a loaded queue when an external trigger (Glance widget Play/Next/Prev
+     * or hardware media button) wakes up MusicService after background death or unload.
+     * Falls back to local library songs if no snapshot exists.
+     */
+    private suspend fun ensureQueueLoadedForExternalPlayback(): Boolean {
+        playbackSnapshotRestoreJob?.join()
+        val hasItemsAlready = withContext(Dispatchers.Main.immediate) {
+            engine.masterPlayer.mediaItemCount > 0
+        }
+        if (hasItemsAlready) return true
+
+        restorePlaybackQueueSnapshotIfNeeded()
+        val hasRestoredItems = withContext(Dispatchers.Main.immediate) {
+            engine.masterPlayer.mediaItemCount > 0
+        }
+        if (hasRestoredItems) return true
+
+        val fallbackSongs = runCatching {
+            withContext(Dispatchers.IO) {
+                musicRepository.getAudioFiles().first().take(100)
+            }
+        }.getOrDefault(emptyList())
+        if (fallbackSongs.isEmpty()) return false
+
+        val fallbackItems = fallbackSongs.map { song ->
+            MediaItemBuilder.buildForExternalController(this@MusicService, song)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            val player = engine.masterPlayer
+            if (player.mediaItemCount == 0) {
+                player.setMediaItems(fallbackItems, 0, 0L)
+                player.prepare()
+            }
+        }
+        schedulePlaybackSnapshotPersist(immediate = true)
+        return true
     }
 
     private suspend fun restorePlaybackQueueSnapshotIfNeeded() {

@@ -848,7 +848,7 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
                         contentDescription = context.getString(R.string.common_favorite),
                         modifier = GlanceModifier
                             .size(28.dp)
-                            .clickable(actionRunCallback<PlayerControlActionCallback>(actionParametersOf(PlayerActions.key to PlayerActions.FAVORITE)))
+                            .clickable(widgetServiceAction(context, PlayerActions.FAVORITE))
                             .padding(2.dp),
                         colorFilter = ColorFilter.tint(textColor)
                     )
@@ -1044,11 +1044,10 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
                                 val queueItem = items[i]
                                 AlbumArtImageGlance(
                                     modifier = GlanceModifier.clickable(
-                                        actionRunCallback<PlayerControlActionCallback>(
-                                            actionParametersOf(
-                                                PlayerActions.key to PlayerActions.PLAY_FROM_QUEUE,
-                                                PlayerActions.songIdKey to queueItem.id
-                                            )
+                                        widgetServiceAction(
+                                            context = context,
+                                            action = PlayerActions.PLAY_FROM_QUEUE,
+                                            songId = queueItem.id
                                         )
                                     ),
                                     bitmapData = null,
@@ -1251,12 +1250,11 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
         cornerRadius: Dp = 0.dp
     ) {
         val context = LocalContext.current
-        val params = actionParametersOf(PlayerActions.key to PlayerActions.PLAY_PAUSE)
         Box(
             modifier = modifier
                 .background(backgroundColor)
                 .cornerRadius(cornerRadius)
-                .clickable(actionRunCallback<PlayerControlActionCallback>(params)),
+                .clickable(widgetServiceAction(context, PlayerActions.PLAY_PAUSE)),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -1284,7 +1282,6 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
     ) {
         val context = LocalContext.current
         val bgColor = backgroundColor.getColor(context)
-        val params = actionParametersOf(PlayerActions.key to PlayerActions.NEXT)
 
         val sizeModifier = modifier.then(
             when {
@@ -1309,7 +1306,7 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
         Box(
             modifier = sizeModifier
                 .background(ImageProvider(backgroundBitmap))
-                .clickable(actionRunCallback<PlayerControlActionCallback>(params)),
+                .clickable(widgetServiceAction(context, PlayerActions.NEXT)),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -1330,12 +1327,11 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
         cornerRadius: Dp = 8.dp
     ) {
         val context = LocalContext.current
-        val params = actionParametersOf(PlayerActions.key to PlayerActions.NEXT)
         Box(
             modifier = modifier
                 .background(backgroundColor)
                 .cornerRadius(cornerRadius)
-                .clickable(actionRunCallback<PlayerControlActionCallback>(params)),
+                .clickable(widgetServiceAction(context, PlayerActions.NEXT)),
             contentAlignment = Alignment.Center
         ) {
             Image(
@@ -1356,12 +1352,11 @@ class PixelPlayGlanceWidget : GlanceAppWidget() {
         cornerRadius: Dp = 8.dp
     ) {
         val context = LocalContext.current
-        val params = actionParametersOf(PlayerActions.key to PlayerActions.PREVIOUS)
         Box(
             modifier = modifier
                 .background(backgroundColor)
                 .cornerRadius(cornerRadius)
-                .clickable(actionRunCallback<PlayerControlActionCallback>(params)),
+                .clickable(widgetServiceAction(context, PlayerActions.PREVIOUS)),
             contentAlignment = Alignment.Center
         ) {
             Image(
