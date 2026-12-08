@@ -132,6 +132,9 @@ android {
         }
 
         release {
+            // Keep .debug package ID so all existing users on the debug mod update in-place
+            // into the fast, R8-minified 62 MB Release build via OTA without uninstalling.
+            applicationIdSuffix = ".debug"
             val keystoreFile = file("$rootDir/vz-pixelplay.jks")
             signingConfig = if (keystoreFile.exists()) {
                 signingConfigs.getByName("release")
