@@ -412,8 +412,8 @@ class TelegramCoilFetcher(
      * Registered with Coil's ImageLoader to handle telegram_art:// URIs.
      */
     class Factory @Inject constructor(
-        private val telegramRepository: TelegramRepository,
-        private val telegramCacheManager: com.theveloper.pixelplay.data.telegram.TelegramCacheManager
+        private val telegramRepository: dagger.Lazy<TelegramRepository>,
+        private val telegramCacheManager: dagger.Lazy<com.theveloper.pixelplay.data.telegram.TelegramCacheManager>
     ) : Fetcher.Factory<Uri> {
         
         private var cacheDir: File? = null
@@ -421,7 +421,13 @@ class TelegramCoilFetcher(
         override fun create(data: Uri, options: Options, imageLoader: ImageLoader): Fetcher? {
             return if (data.scheme == "telegram_art") {
                 val cache = cacheDir ?: options.context.cacheDir.also { cacheDir = it }
-                TelegramCoilFetcher(options.context, data, telegramRepository, cache, telegramCacheManager)
+                TelegramCoilFetcher(
+                    options.context,
+                    data,
+                    telegramRepository.get(),
+                    cache,
+                    telegramCacheManager.get()
+                )
             } else {
                 null
             }

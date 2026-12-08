@@ -603,6 +603,7 @@ interface MusicDao {
         applyDirectoryFilter: Boolean = false
     ): SongEntity?
 
+    @Transaction
     @Query("""
         SELECT * FROM songs
         WHERE (:applyDirectoryFilter = 0 OR id < 0 OR parent_directory_path IN (:allowedParentDirs))

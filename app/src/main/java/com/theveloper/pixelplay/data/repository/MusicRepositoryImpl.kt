@@ -741,6 +741,22 @@ class MusicRepositoryImpl @Inject constructor(
         ).first().map { it.toSong() }
     }
 
+    override suspend fun getSongsByIdsOnce(songIds: Collection<String>): List<Song> = withContext(Dispatchers.IO) {
+        val longIds = songIds.mapNotNull { it.toLongOrNull() }.distinct()
+        if (longIds.isEmpty()) return@withContext emptyList()
+        val allowedDirs = userPreferencesRepository.allowedDirectoriesFlow.first()
+        val blockedDirs = userPreferencesRepository.blockedDirectoriesFlow.first()
+        val (allowedParentDirs, applyDirectoryFilter) =
+            computeAllowedDirs(allowedDirs, blockedDirs)
+        longIds.chunked(500).flatMap { batch ->
+            musicDao.getSongsByIds(
+                songIds = batch,
+                allowedParentDirs = allowedParentDirs,
+                applyDirectoryFilter = applyDirectoryFilter
+            ).first()
+        }.map { it.toSong() }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun getDistinctAlbumArtSongs(): Flow<List<Song>> {
         return combine(

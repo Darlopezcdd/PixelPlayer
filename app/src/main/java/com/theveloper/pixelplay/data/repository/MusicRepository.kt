@@ -155,6 +155,7 @@ interface MusicRepository {
      * @return Lista de objetos Song.
      */
     suspend fun getAllSongsOnce(): List<Song>
+    suspend fun getSongsByIdsOnce(songIds: Collection<String>): List<Song>
 
     /**
      * Returns one representative song per unique album art URI for maintenance tools that

@@ -22,11 +22,19 @@ class TelegramClientManager @Inject constructor(
 ) {
 
     companion object {
-        init {
-            try {
+        @Volatile
+        private var nativeLibraryLoaded = false
+
+        @Synchronized
+        private fun ensureNativeLibraryLoaded(): Boolean {
+            if (nativeLibraryLoaded) return true
+            return try {
                 System.loadLibrary("tdjni")
+                nativeLibraryLoaded = true
+                true
             } catch (e: UnsatisfiedLinkError) {
                 Timber.e(e, "Failed to load TDLib native library")
+                false
             }
         }
     }
@@ -67,13 +75,16 @@ class TelegramClientManager @Inject constructor(
         }
     }
 
-    init {
+    @Synchronized
+    fun ensureInitialized() {
+        if (client != null) return
         initializeClient()
     }
 
     @Synchronized
     private fun initializeClient() {
         if (client != null) return
+        if (!ensureNativeLibraryLoaded()) return
         // Set log verbosity to 1 (Errors only) to prevent heavy logging
         try {
             Client.execute(TdApi.SetLogVerbosityLevel(1))
@@ -147,15 +158,18 @@ class TelegramClientManager @Inject constructor(
     }
 
     fun sendPhoneNumber(phoneNumber: String) {
+        ensureInitialized()
         val settings = TdApi.PhoneNumberAuthenticationSettings()
         client?.send(TdApi.SetAuthenticationPhoneNumber(phoneNumber, settings), defaultHandler)
     }
 
     fun checkAuthenticationCode(code: String) {
+        ensureInitialized()
         client?.send(TdApi.CheckAuthenticationCode(code), defaultHandler)
     }
     
     fun checkAuthenticationPassword(password: String) {
+        ensureInitialized()
         client?.send(TdApi.CheckAuthenticationPassword(password), defaultHandler)
     }
 
@@ -172,7 +186,9 @@ class TelegramClientManager @Inject constructor(
     /**
      * General purpose suspend function to send requests to TDLib
      */
-    suspend fun <T : TdApi.Object> sendRequest(function: TdApi.Function<*>): T = kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
+    suspend fun <T : TdApi.Object> sendRequest(function: TdApi.Function<*>): T {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ensureInitialized() }
+        return kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
         val localClient = client
         if (localClient != null) {
             localClient.send(function) { result ->
@@ -193,6 +209,7 @@ class TelegramClientManager @Inject constructor(
             }
         } else {
             continuation.resumeWith(Result.failure(IllegalStateException("Telegram Client is not initialized")))
+        }
         }
     }
 
@@ -219,6 +236,8 @@ class TelegramClientManager @Inject constructor(
      */
     suspend fun awaitReady(timeoutMs: Long = 30_000L): Boolean {
         // Quick check first
+        if (isReady()) return true
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { ensureInitialized() }
         if (isReady()) return true
         
         return try {

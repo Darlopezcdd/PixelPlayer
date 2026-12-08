@@ -268,6 +268,14 @@ object AppModule {
     fun provideImageLoader(
         @ApplicationContext context: Context
     ): ImageLoader {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val memInfo = android.app.ActivityManager.MemoryInfo()
+        activityManager?.getMemoryInfo(memInfo)
+        val totalRamMb = memInfo.totalMem / (1024L * 1024L)
+        val isLowRamOrOlderDevice = (activityManager?.isLowRamDevice == true) || (totalRamMb in 1L..4096L)
+        val memoryCacheBytes = if (isLowRamOrOlderDevice) 20 * 1024 * 1024 else 40 * 1024 * 1024
+        val diskCacheBytes = if (isLowRamOrOlderDevice) 64L * 1024 * 1024 else 100L * 1024 * 1024
+
         // Add interceptor for QQ Music images
         val okHttpClient = OkHttpClient.Builder()
             .addInterceptor { chain ->
@@ -288,28 +296,20 @@ object AppModule {
             .build()
 
         return ImageLoader.Builder(context)
-            .crossfade(true)
+            .crossfade(if (isLowRamOrOlderDevice) 120 else 200)
             .okHttpClient(okHttpClient)
             .dispatcher(Dispatchers.Default) // Use CPU-bound dispatcher for decoding
-            .allowHardware(true) // Re-enable hardware bitmaps for better performance
+            .allowHardware(true) // Hardware bitmaps keep textures in GPU memory
+            .allowRgb565(true) // Halves RAM usage for opaque album covers on older phones
             .memoryCache {
                 MemoryCache.Builder(context)
-                    // Hard 40 MB cap instead of 20%-of-heap. Rationale:
-                    //  - On large-heap devices (Pixel 8 etc.) the percentage
-                    //    expanded to ~80–100 MB, far beyond what an album-art
-                    //    workload needs.
-                    //  - allowHardware(true) keeps most decoded pixels in GPU
-                    //    memory, so the MemoryCache mostly tracks Bitmap
-                    //    references — 40 MB still buffers ~100+ album arts.
-                    //  - Tighter cap = less GC pressure and less thermal
-                    //    headroom spent on memory pressure during long sessions.
-                    .maxSizeBytes(40 * 1024 * 1024)
+                    .maxSizeBytes(memoryCacheBytes)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(100L * 1024 * 1024) // 100 MB disk cache
+                    .maxSizeBytes(diskCacheBytes)
                     .build()
             }
             .respectCacheHeaders(false) // Ignore server cache headers, always cache

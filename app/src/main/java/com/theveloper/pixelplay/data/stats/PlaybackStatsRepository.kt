@@ -192,6 +192,10 @@ class PlaybackStatsRepository @Inject constructor(
         }
     }
 
+    suspend fun loadPlayedSongIds(): Set<String> = withContext(Dispatchers.IO) {
+        readEvents().mapTo(HashSet()) { it.songId }
+    }
+
     suspend fun loadSummary(
         range: StatsTimeRange,
         songs: List<Song>,

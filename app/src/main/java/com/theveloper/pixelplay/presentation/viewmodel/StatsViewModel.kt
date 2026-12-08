@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import timber.log.Timber
 
@@ -43,8 +45,12 @@ class StatsViewModel @Inject constructor(
     private val _homeOverview = MutableStateFlow<PlaybackStatsSummary?>(null)
     val homeOverview: StateFlow<PlaybackStatsSummary?> = _homeOverview.asStateFlow()
 
+    private class PlayedSongsCache(val songIds: Set<String>, val songs: List<Song>)
+
     @Volatile
-    private var cachedSongs: List<Song>? = null
+    private var cachedSongs: PlayedSongsCache? = null
+
+    private val loadSongsMutex = Mutex()
 
     init {
         observeStatsRefreshFlow()
@@ -167,13 +173,17 @@ class StatsViewModel @Inject constructor(
         playbackStatsRepository.requestRefresh()
     }
 
-    private suspend fun loadSongs(): List<Song> {
+    private suspend fun loadSongs(): List<Song> = loadSongsMutex.withLock {
+        val playedSongIds = playbackStatsRepository.loadPlayedSongIds()
+        if (playedSongIds.isEmpty()) return@withLock emptyList()
         cachedSongs?.let { existing ->
-            if (existing.isNotEmpty()) return existing
+            if (existing.songIds == playedSongIds && existing.songs.isNotEmpty()) {
+                return@withLock existing.songs
+            }
         }
-        val songs = musicRepository.getAllSongsOnce()
-        cachedSongs = songs
-        return songs
+        val songs = musicRepository.getSongsByIdsOnce(playedSongIds)
+        cachedSongs = PlayedSongsCache(playedSongIds, songs)
+        songs
     }
 
     private fun PlaybackStatsSummary.hasListeningActivity(): Boolean {
