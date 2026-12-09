@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.documentfile.provider.DocumentFile
 import com.theveloper.pixelplay.data.preferences.UserPreferencesRepository
+import com.theveloper.pixelplay.data.worker.SyncManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -32,7 +33,8 @@ import kotlin.coroutines.resume
 class DeezloadBotService @Inject constructor(
     @ApplicationContext private val context: Context,
     private val clientManager: TelegramClientManager,
-    private val userPreferencesRepository: UserPreferencesRepository
+    private val userPreferencesRepository: UserPreferencesRepository,
+    private val syncManager: SyncManager
 ) {
     companion object {
         const val BOT_USERNAME = "deezload2bot"
@@ -292,6 +294,7 @@ class DeezloadBotService @Inject constructor(
                     if (savedPath != null) {
                         cleanupTdlibFile(audioFileId, finalFile.local.path)
                         scanFile(savedPath, mimeType)
+                        syncManager.incrementalSync()
                         emit(DeezloadDownloadProgress.Completed(savedPath = savedPath, song = null))
                     } else {
                         emit(DeezloadDownloadProgress.Error("No se pudo guardar el archivo."))
@@ -308,6 +311,7 @@ class DeezloadBotService @Inject constructor(
             if (savedPath != null) {
                 cleanupTdlibFile(audioFileId, downloadedPath)
                 scanFile(savedPath, mimeType)
+                syncManager.incrementalSync()
                 emit(DeezloadDownloadProgress.Completed(savedPath = savedPath, song = null))
             } else {
                 emit(DeezloadDownloadProgress.Error("No se pudo guardar el archivo."))
