@@ -275,6 +275,11 @@ class MusicService : MediaLibraryService() {
         private val pendingMediaButtonForegroundStarts = AtomicInteger(0)
 
         private const val APP_PACKAGE_PREFIX = "com.theveloper.pixelplay"
+        private val BLUETOOTH_AVRCP_PACKAGES = listOf(
+            "com.android.bluetooth",
+            "com.google.android.bluetooth",
+            "com.android.systemui"
+        )
         private val BLOCKED_WEAR_CONTROLLER_PREFIXES = listOf(
             "com.google.android.wearable",
             "com.google.android.clockwork",
@@ -1587,6 +1592,9 @@ class MusicService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem != null) {
+                grantArtworkUriPermissionsForBluetoothAndControllers(mediaItem)
+            }
             syncLocalListeningStatsFromPlayer(mediaSession?.player ?: engine.masterPlayer, forceNewSession = true)
             if (isNavidromeMediaItem(mediaItem)) {
                 reportNavidromePlayback("starting")
@@ -2953,6 +2961,18 @@ class MusicService : MediaLibraryService() {
         }
     }
 
+    private fun grantArtworkUriPermissionsForBluetoothAndControllers(mediaItem: MediaItem) {
+        val externalControllers = mediaSession?.connectedControllers
+            ?.mapNotNull { it.packageName.takeIf { pkg -> pkg.isNotBlank() && pkg != packageName } }
+            .orEmpty()
+        val targetPackages = (BLUETOOTH_AVRCP_PACKAGES + externalControllers).distinct()
+        serviceScope.launch(Dispatchers.IO) {
+            targetPackages.forEach { targetPkg ->
+                grantArtworkUriPermissions(targetPkg, listOf(mediaItem))
+            }
+        }
+    }
+
     private fun grantArtworkUriPermissions(
         targetPackage: String,
         mediaItems: List<MediaItem>
@@ -2962,7 +2982,16 @@ class MusicService : MediaLibraryService() {
         val providerAuthority = "$packageName.provider"
         val artworkAuthority = "$packageName.artwork"
         mediaItems.forEach { mediaItem ->
-            val artworkUri = resolveArtworkUri(mediaItem.mediaMetadata) ?: return@forEach
+            val rawUri = resolveArtworkUri(mediaItem.mediaMetadata)
+            val artworkUri = rawUri?.let { uri ->
+                if (uri.scheme?.lowercase() == "content" &&
+                    (uri.authority == providerAuthority || uri.authority == artworkAuthority)
+                ) {
+                    uri
+                } else {
+                    MediaItemBuilder.externalControllerArtworkUri(this, uri.toString())
+                }
+            } ?: return@forEach
             val authority = artworkUri.authority
             if (artworkUri.scheme?.lowercase() != "content" ||
                 (authority != providerAuthority && authority != artworkAuthority)

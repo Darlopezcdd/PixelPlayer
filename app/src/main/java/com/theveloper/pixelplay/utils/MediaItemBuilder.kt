@@ -269,14 +269,30 @@ object MediaItemBuilder {
     }
 
     @OptIn(UnstableApi::class)
-    private fun buildMediaMetadataForSong(
+    internal fun buildMediaMetadataForSong(
         song: Song,
         exposedArtworkUri: Uri? = artworkUri(song.albumArtUriString)
     ): MediaMetadata {
+        val displayArtist = song.displayArtist
+        val resolvedAlbumArtist = song.albumArtist?.takeIf { it.isNotBlank() } ?: displayArtist
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(song.title)
-            .setArtist(song.displayArtist)
+            .setDisplayTitle(song.title)
+            .setArtist(displayArtist)
+            .setSubtitle(displayArtist)
             .setAlbumTitle(song.album)
+            .setAlbumArtist(resolvedAlbumArtist)
+
+        song.genre?.takeIf { it.isNotBlank() }?.let { metadataBuilder.setGenre(it) }
+        if (song.trackNumber > 0) {
+            metadataBuilder.setTrackNumber(song.trackNumber)
+        }
+        if (song.year > 0) {
+            metadataBuilder.setRecordingYear(song.year)
+        }
+        if (song.duration > 0L) {
+            metadataBuilder.setDurationMs(song.duration)
+        }
 
         exposedArtworkUri?.let { artworkUri ->
             metadataBuilder.setArtworkUri(artworkUri)
