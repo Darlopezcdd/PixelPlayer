@@ -133,6 +133,8 @@ class UserPreferencesRepository @Inject constructor(
         val IS_FOLDERS_PLAYLIST_VIEW = booleanPreferencesKey("is_folders_playlist_view")
         val SHOW_TELEGRAM_CLOUD_PLAYLISTS = booleanPreferencesKey("show_telegram_cloud_playlists")
         val DEEZLOAD_DOWNLOAD_TREE_URI = stringPreferencesKey("deezload_download_tree_uri")
+        val LINUX_CONNECT_PAIRED_TOKENS = stringPreferencesKey("linux_connect_paired_tokens")
+        val LINUX_CONNECT_DEVICE_ID = stringPreferencesKey("linux_connect_device_id")
         val HIDE_LOCAL_MEDIA = booleanPreferencesKey("hide_local_media")
         val TELEGRAM_TOPIC_DISPLAY_MODE = stringPreferencesKey("telegram_topic_display_mode")
         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
@@ -1374,6 +1376,63 @@ suspend fun markDirectoryRulesVersionApplied(version: Int) {
             } else {
                 preferences[PreferencesKeys.DEEZLOAD_DOWNLOAD_TREE_URI] = uriString
             }
+        }
+    }
+
+    // ─── PixelPlayer Linux Connect (Closed Pairing Tokens) ─────────────────────
+
+    suspend fun getOrCreateLinuxConnectDeviceId(): String {
+        var existing: String? = null
+        dataStore.edit { prefs ->
+            val current = prefs[PreferencesKeys.LINUX_CONNECT_DEVICE_ID]
+            if (!current.isNullOrBlank()) {
+                existing = current
+            } else {
+                val created = java.util.UUID.randomUUID().toString()
+                prefs[PreferencesKeys.LINUX_CONNECT_DEVICE_ID] = created
+                existing = created
+            }
+        }
+        return existing ?: java.util.UUID.randomUUID().toString()
+    }
+
+    val linuxConnectPairedTokensFlow: Flow<Map<String, String>> = dataStore.data
+        .map { preferences ->
+            val raw = preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS]
+            if (raw.isNullOrBlank()) {
+                emptyMap()
+            } else {
+                runCatching {
+                    val obj = org.json.JSONObject(raw)
+                    buildMap {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = obj.optString(k, "")
+                            if (v.isNotBlank()) put(k, v)
+                        }
+                    }
+                }.getOrDefault(emptyMap())
+            }
+        }
+
+    suspend fun saveLinuxConnectPairedToken(hostId: String, authToken: String) {
+        dataStore.edit { preferences ->
+            val raw = preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS]
+            val obj = runCatching {
+                if (raw.isNullOrBlank()) org.json.JSONObject() else org.json.JSONObject(raw)
+            }.getOrElse { org.json.JSONObject() }
+            obj.put(hostId, authToken)
+            preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS] = obj.toString()
+        }
+    }
+
+    suspend fun removeLinuxConnectPairedToken(hostId: String) {
+        dataStore.edit { preferences ->
+            val raw = preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS] ?: return@edit
+            val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return@edit
+            obj.remove(hostId)
+            preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS] = obj.toString()
         }
     }
 
