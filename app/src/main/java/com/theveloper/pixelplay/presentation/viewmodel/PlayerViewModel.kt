@@ -1536,23 +1536,42 @@ class PlayerViewModel @Inject constructor(
             userPreferencesRepository.migrateTabOrder()
         }
 
-        // PixelPlayer Linux Connect (music-only LAN handoff)
+        // PixelPlayer Linux Connect (music-only LAN handoff + live UI sync)
         viewModelScope.launch {
             var wasLinuxConnected = false
             linuxConnectSessionManager.state.collect { state ->
-                val isNowConnected =
-                    state is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected
-                if (isNowConnected && !wasLinuxConnected) {
-                    val song = stablePlayerState.value.currentSong
-                    val posMs = currentPlaybackPosition.value
-                    if (stablePlayerState.value.isPlaying) {
-                        playbackDispatchStateHolder.playPause()
+                if (state is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected) {
+                    if (!wasLinuxConnected) {
+                        val song = stablePlayerState.value.currentSong
+                        val posMs = currentPlaybackPosition.value
+                        if (stablePlayerState.value.isPlaying) {
+                            playbackDispatchStateHolder.playPause()
+                        }
+                        if (song != null) {
+                            linuxConnectSessionManager.sendTrack(song, posMs, autoPlay = true)
+                        }
+                    } else {
+                        // Sync live Fedora playback state and position into PixelPlayer UI
+                        playbackStateHolder.updateStablePlayerState { current ->
+                            val updatedDuration = if (state.durationMs > 0L) state.durationMs else current.totalDuration
+                            if (current.isPlaying == state.isPlaying && current.totalDuration == updatedDuration) {
+                                current
+                            } else {
+                                current.copy(
+                                    isPlaying = state.isPlaying,
+                                    totalDuration = updatedDuration
+                                )
+                            }
+                        }
+                        playbackStateHolder.setCurrentPosition(state.positionMs)
                     }
-                    if (song != null) {
-                        linuxConnectSessionManager.sendTrack(song, posMs, autoPlay = true)
+                    wasLinuxConnected = true
+                } else {
+                    if (wasLinuxConnected) {
+                        playbackStateHolder.updateStablePlayerState { it.copy(isPlaying = false) }
                     }
+                    wasLinuxConnected = false
                 }
-                wasLinuxConnected = isNowConnected
             }
         }
         viewModelScope.launch {
@@ -2511,8 +2530,10 @@ class PlayerViewModel @Inject constructor(
         if (linuxState is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected) {
             if (linuxState.isPlaying) {
                 linuxConnectSessionManager.sendPause()
+                playbackStateHolder.updateStablePlayerState { it.copy(isPlaying = false) }
             } else {
                 linuxConnectSessionManager.sendPlay()
+                playbackStateHolder.updateStablePlayerState { it.copy(isPlaying = true) }
             }
             return
         }
@@ -2521,6 +2542,7 @@ class PlayerViewModel @Inject constructor(
 
     fun seekTo(position: Long) {
         if (linuxConnectSessionManager.isConnected) {
+            playbackStateHolder.setCurrentPosition(position)
             linuxConnectSessionManager.sendSeek(position)
             return
         }

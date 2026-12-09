@@ -86,7 +86,7 @@ fun LinuxConnectOverlay(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1) Subtle top-end connected indicator when actively streaming to Fedora
+        // 1) Ultra-minimalist green dot in top-end corner when actively streaming to Fedora
         AnimatedVisibility(
             visible = state is LinuxConnectState.Connected,
             enter = fadeIn(),
@@ -94,41 +94,21 @@ fun LinuxConnectOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .statusBarsPadding()
-                .padding(top = 10.dp, end = 14.dp)
+                .padding(top = 6.dp, end = 10.dp)
         ) {
-            val connected = state as? LinuxConnectState.Connected
-            if (connected != null) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                    border = BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    ),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.clickable { showControlSheet = true }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF4ADE80))
-                        )
-                        Text(
-                            text = connected.device.hostName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { showControlSheet = true }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF4ADE80))
+                )
             }
         }
 

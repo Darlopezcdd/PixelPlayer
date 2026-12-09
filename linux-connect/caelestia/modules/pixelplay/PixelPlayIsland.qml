@@ -29,11 +29,11 @@ Variants {
         }
 
         margins {
-            top: 8
+            top: 0
         }
 
         implicitWidth: Math.max(pill.width + 24, 180)
-        implicitHeight: Math.max(pill.height + 16, 44)
+        implicitHeight: Math.max(pill.height + 6, 32)
 
         mask: Region {
             item: pill
@@ -50,31 +50,33 @@ Variants {
         Rectangle {
             id: pill
             anchors.horizontalCenter: parent.horizontalCenter
-            y: win.isVisibleState ? 0 : -height - 14
+            y: win.isVisibleState ? 0 : -height - 6
             opacity: win.isVisibleState ? 1.0 : 0.0
 
             width: {
                 if (win.st === "pairing") return Math.max(330, pairingRow.implicitWidth + 32);
-                if (win.st === "connected_banner") return Math.max(250, bannerRow.implicitWidth + 28);
-                if (win.expandedCompact) return Math.max(310, expandedCol.implicitWidth + 28);
-                if (win.st === "compact") return Math.max(146, compactRow.implicitWidth + 22);
-                if (win.st === "disconnected") return Math.max(150, discRow.implicitWidth + 24);
-                return 120;
+                if (win.st === "connected_banner") return Math.max(240, bannerRow.implicitWidth + 28);
+                if (win.expandedCompact) return Math.max(300, expandedCol.implicitWidth + 28);
+                if (win.st === "compact") return Math.max(132, compactRow.implicitWidth + 20);
+                if (win.st === "disconnected") return Math.max(140, discRow.implicitWidth + 22);
+                return 110;
             }
 
             height: {
-                if (win.st === "pairing") return pairingRow.implicitHeight + 22;
-                if (win.st === "connected_banner") return 38;
-                if (win.expandedCompact) return expandedCol.implicitHeight + 22;
-                if (win.st === "compact") return 28;
-                if (win.st === "disconnected") return 32;
-                return 24;
+                if (win.st === "pairing") return pairingRow.implicitHeight + 20;
+                if (win.st === "connected_banner") return 34;
+                if (win.expandedCompact) return expandedCol.implicitHeight + 20;
+                if (win.st === "compact") return 24;
+                if (win.st === "disconnected") return 28;
+                return 20;
             }
 
-            radius: height / 2
-            color: Colours.palette.m3surfaceContainerHigh
-            border.width: 1
-            border.color: Qt.alpha(Colours.palette.m3outlineVariant, 0.45)
+            topLeftRadius: 0
+            topRightRadius: 0
+            bottomLeftRadius: 16
+            bottomRightRadius: 16
+            color: Colours.palette.m3surface
+            border.width: 0
             clip: true
 
             Behavior on width {

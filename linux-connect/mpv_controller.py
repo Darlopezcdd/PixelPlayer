@@ -130,7 +130,7 @@ class MpvPlayerController:
     async def _poll_position(self) -> None:
         try:
             while True:
-                await asyncio.sleep(1.0)
+                await asyncio.sleep(0.4)
                 if not self._playing or self._writer is None:
                     continue
                 try:

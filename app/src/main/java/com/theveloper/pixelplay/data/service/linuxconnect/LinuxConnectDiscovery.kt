@@ -1,131 +1,145 @@
-@file:Suppress("DEPRECATION")
-
 package com.theveloper.pixelplay.data.service.linuxconnect
 
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.net.nsd.NsdManager
-import android.net.nsd.NsdServiceInfo
+import com.google.gson.JsonParser
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.net.SocketTimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Silent LAN discovery over UDP port 47891.
+ * Avoids Android's NsdManager / system device-chooser dialogs completely so discovery
+ * behaves like a seamless, invisible ecosystem Easter egg.
+ */
 @Singleton
 class LinuxConnectDiscovery @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     companion object {
         private const val TAG = "LinuxConnectDiscovery"
-        const val SERVICE_TYPE = "_pixelplay._tcp."
+        const val DISCOVERY_PORT = 47891
+        private const val PROBE_PAYLOAD = "pixelplay_discover"
+        private const val PROBE_INTERVAL_MS = 12_000L
+        private const val SOCKET_TIMEOUT_MS = 1_500
     }
 
-    private val nsdManager: NsdManager? by lazy {
-        context.getSystemService(Context.NSD_SERVICE) as? NsdManager
-    }
-
-    @Volatile
-    private var isDiscovering = false
-    private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var discoveryJob: Job? = null
 
     fun start(
         onDeviceFound: (DiscoveredLinuxDevice) -> Unit,
         onDeviceLost: (String) -> Unit
     ) {
-        if (isDiscovering) return
+        if (discoveryJob?.isActive == true) return
         if (!isWifiConnected()) {
-            Timber.tag(TAG).d("Skipping mDNS discovery: not on Wi-Fi")
+            Timber.tag(TAG).d("Skipping UDP discovery: not on Wi-Fi")
             return
         }
-        val manager = nsdManager ?: return
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {
-                isDiscovering = true
-                Timber.tag(TAG).d("mDNS discovery started for %s", regType)
-            }
-
-            override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (!serviceInfo.serviceType.contains("_pixelplay._tcp")) return
-                runCatching {
-                    manager.resolveService(
-                        serviceInfo,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
-                                Timber.tag(TAG).w("mDNS resolve failed code=%d name=%s", errorCode, info.serviceName)
-                            }
-
-                            override fun onServiceResolved(resolved: NsdServiceInfo) {
-                                val hostAddr = resolved.host?.let { addr ->
-                                    if (addr is Inet4Address) addr.hostAddress else addr.hostAddress
-                                }?.takeIf { it.isNotBlank() } ?: return
-                                val port = resolved.port
-                                if (port <= 0) return
-
-                                val attrs = resolved.attributes
-                                val hostId = attrs["id"]?.decodeToString()?.takeIf { it.isNotBlank() }
-                                    ?: "$hostAddr:$port"
-                                val hostName = attrs["name"]?.decodeToString()?.takeIf { it.isNotBlank() }
-                                    ?: resolved.serviceName.ifBlank { "Fedora" }
-                                val os = attrs["os"]?.decodeToString()?.takeIf { it.isNotBlank() }
-                                    ?: "fedora"
-
-                                onDeviceFound(
-                                    DiscoveredLinuxDevice(
-                                        hostId = hostId,
-                                        hostName = hostName,
-                                        host = hostAddr,
-                                        port = port,
-                                        os = os
-                                    )
-                                )
-                            }
-                        }
-                    )
-                }.onFailure { err ->
-                    Timber.tag(TAG).w(err, "resolveService threw")
+        discoveryJob = scope.launch {
+            while (isActive) {
+                if (isWifiConnected()) {
+                    probeOnce(onDeviceFound)
                 }
+                delay(PROBE_INTERVAL_MS)
             }
-
-            override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                onDeviceLost(serviceInfo.serviceName)
-            }
-
-            override fun onDiscoveryStopped(serviceType: String) {
-                isDiscovering = false
-            }
-
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                isDiscovering = false
-                Timber.tag(TAG).w("Start discovery failed code=%d", errorCode)
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                isDiscovering = false
-            }
-        }
-
-        discoveryListener = listener
-        runCatching {
-            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        }.onFailure { err ->
-            isDiscovering = false
-            Timber.tag(TAG).w(err, "Failed to start mDNS discovery")
         }
     }
 
     fun stop() {
-        val listener = discoveryListener ?: return
-        discoveryListener = null
-        if (!isDiscovering) return
-        isDiscovering = false
-        runCatching {
-            nsdManager?.stopServiceDiscovery(listener)
-        }.onFailure { err ->
-            Timber.tag(TAG).d(err, "stopServiceDiscovery ignored")
+        discoveryJob?.cancel()
+        discoveryJob = null
+    }
+
+    private fun probeOnce(onDeviceFound: (DiscoveredLinuxDevice) -> Unit) {
+        var socket: DatagramSocket? = null
+        try {
+            socket = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = SOCKET_TIMEOUT_MS
+            }
+            val payload = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
+            val targets = resolveBroadcastAddresses()
+            for (addr in targets) {
+                runCatching {
+                    socket.send(DatagramPacket(payload, payload.size, addr, DISCOVERY_PORT))
+                }
+            }
+
+            val buf = ByteArray(1024)
+            val deadline = System.currentTimeMillis() + SOCKET_TIMEOUT_MS
+            while (System.currentTimeMillis() < deadline) {
+                val packet = DatagramPacket(buf, buf.size)
+                try {
+                    socket.receive(packet)
+                    val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    val hostAddr = packet.address?.hostAddress?.takeIf { it.isNotBlank() } ?: continue
+                    val device = parseDiscoveryReply(text, hostAddr) ?: continue
+                    onDeviceFound(device)
+                    return
+                } catch (_: SocketTimeoutException) {
+                    break
+                }
+            }
+        } catch (err: Exception) {
+            Timber.tag(TAG).d(err, "UDP discovery probe finished with error")
+        } finally {
+            runCatching { socket?.close() }
         }
+    }
+
+    internal fun parseDiscoveryReply(raw: String, fallbackHost: String): DiscoveredLinuxDevice? {
+        return runCatching {
+            val obj = JsonParser.parseString(raw).asJsonObject
+            if (obj.get("service")?.asString != "pixelplay") return null
+            val port = obj.get("port")?.asInt ?: DISCOVERY_PORT
+            if (port <= 0) return null
+            val hostId = obj.get("id")?.asString?.takeIf { it.isNotBlank() } ?: "$fallbackHost:$port"
+            val hostName = obj.get("name")?.asString?.takeIf { it.isNotBlank() } ?: "Fedora"
+            val os = obj.get("os")?.asString?.takeIf { it.isNotBlank() } ?: "fedora"
+            DiscoveredLinuxDevice(
+                hostId = hostId,
+                hostName = hostName,
+                host = fallbackHost,
+                port = port,
+                os = os
+            )
+        }.getOrNull()
+    }
+
+    private fun resolveBroadcastAddresses(): List<InetAddress> {
+        val result = linkedSetOf<InetAddress>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (interfaces.hasMoreElements()) {
+                val iface = interfaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                for (ifAddr in iface.interfaceAddresses) {
+                    val bcast = ifAddr.broadcast
+                    if (bcast is Inet4Address) {
+                        result.add(bcast)
+                    }
+                }
+            }
+        }
+        runCatching { result.add(InetAddress.getByName("255.255.255.255")) }
+        return result.toList()
     }
 
     private fun isWifiConnected(): Boolean {

@@ -22,6 +22,22 @@ class PendingPairing:
     decision: asyncio.Future
 
 
+class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
+    def __init__(self, reply_bytes: bytes) -> None:
+        self._reply_bytes = reply_bytes
+        self._transport: Optional[asyncio.DatagramTransport] = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self._transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        if b"pixelplay_discover" in data and self._transport is not None:
+            try:
+                self._transport.sendto(self._reply_bytes, addr)
+            except Exception:
+                pass
+
+
 class PixelPlayConnectServer:
     def __init__(
         self,
@@ -43,6 +59,7 @@ class PixelPlayConnectServer:
 
         self._lan_runner: Optional[web.AppRunner] = None
         self._ui_runner: Optional[web.AppRunner] = None
+        self._udp_transport: Optional[asyncio.DatagramTransport] = None
         self.actual_lan_port: int = self._lan_port
         self.actual_ui_port: int = self._ui_port
 
@@ -87,6 +104,29 @@ class PixelPlayConnectServer:
         if ui_site._server and ui_site._server.sockets:
             self.actual_ui_port = ui_site._server.sockets[0].getsockname()[1]
 
+        # Silent UDP LAN discovery responder (zero Android system popups)
+        if self._lan_port > 0:
+            try:
+                reply = json.dumps(
+                    {
+                        "service": "pixelplay",
+                        "v": 1,
+                        "id": self._store.host_config.host_id,
+                        "name": self._store.host_config.host_name,
+                        "port": self.actual_lan_port,
+                        "os": "fedora",
+                    }
+                ).encode("utf-8")
+                loop = asyncio.get_running_loop()
+                transport, _ = await loop.create_datagram_endpoint(
+                    lambda: _UdpDiscoveryProtocol(reply),
+                    local_addr=(self._lan_host, self.actual_lan_port),
+                    allow_broadcast=True,
+                )
+                self._udp_transport = transport
+            except Exception as exc:
+                logger.warning("UDP discovery responder unavailable: %s", exc)
+
     async def stop(self) -> None:
         if self._pending_pairing and not self._pending_pairing.decision.done():
             self._pending_pairing.decision.set_result(False)
@@ -94,6 +134,9 @@ class PixelPlayConnectServer:
             await ws.close()
         if self._active_ws and not self._active_ws.closed:
             await self._active_ws.close()
+        if self._udp_transport:
+            self._udp_transport.close()
+            self._udp_transport = None
         if self._lan_runner:
             await self._lan_runner.cleanup()
         if self._ui_runner:
