@@ -129,57 +129,40 @@ private data class Contributor(
 )
 
 private val CoreMaintainer = Contributor(
-    id = "theovilardo",
-    displayName = "Theo Vilardo",
-    role = "Creator and maintainer",
-    detail = "Building PixelPlayer with direct community feedback.",
-    avatarUrl = "https://avatars.githubusercontent.com/u/26845343?v=4",
+    id = "darlopezcdd",
+    displayName = "Darlopc (@Darlopezcdd)",
+    role = "Maintainer · Darlopc Mod",
+    detail = "Mantenedor actual: Deezload, OTA, Linux Connect, mejoras de Bluetooth y rendimiento.",
+    badge = "Maintainer",
+    avatarUrl = "https://github.com/Darlopezcdd.png",
     iconRes = R.drawable.round_developer_board_24,
-    githubUrl = "https://github.com/theovilardo",
+    githubUrl = "https://github.com/Darlopezcdd",
 )
 
 private val PinnedCommunityMembers = listOf(
     Contributor(
-        id = "darlopezcdd",
-        displayName = "@Darlopezcdd",
-        role = "Downloader developer",
-        detail = "Developed the Deezload Telegram music downloader feature.",
-        badge = "Feature Creator",
+        id = "theovilardo",
+        displayName = "Theo Vilardo",
+        role = "Original PixelPlayer creator",
+        detail = "Creador original de la arquitectura base de PixelPlayer.",
+        badge = "Original Creator",
+        avatarUrl = "https://avatars.githubusercontent.com/u/26845343?v=4",
         iconRes = R.drawable.round_developer_board_24,
-        githubUrl = "https://github.com/Darlopezcdd",
+        githubUrl = "https://github.com/theovilardo",
     ),
     Contributor(
         id = "lostf1sh",
         displayName = "@lostf1sh",
-        role = "Most active contributor",
-        detail = "Has contributed enormously across core features, architecture and reliability.",
-        badge = "Top Impact",
+        role = "PixelPlayerOSS maintainer",
+        detail = "Autor de múltiples optimizaciones y correcciones base portadas desde PixelPlayerOSS.",
+        badge = "Upstream OSS",
+        avatarUrl = "https://github.com/lostf1sh.png",
         iconRes = R.drawable.rounded_celebration_24,
         githubUrl = "https://github.com/lostf1sh",
     ),
-    Contributor(
-        id = "cromaguy",
-        displayName = "@cromaguy",
-        role = "Rhythm developer",
-        detail = "Developer of Rhythm (another music app) and key community supporter.",
-        badge = "Community Ally",
-        iconRes = R.drawable.round_developer_board_24,
-        githubUrl = "https://github.com/cromaguy",
-    ),
-    Contributor(
-        id = "colbycabrera",
-        displayName = "@ColbyCabrera",
-        role = "Early contributor",
-        detail = "Helped shape PixelPlayer in the first stages of the app.",
-        badge = "Early Support",
-        iconRes = R.drawable.round_newspaper_24,
-        githubUrl = "https://github.com/ColbyCabrera",
-    ),
 )
 
-private val PinnedAliases = mapOf(
-    "cromaguy" to setOf("chroma"),
-)
+private val PinnedAliases: Map<String, Set<String>> = emptyMap()
 
 private fun normalizeHandle(handle: String): String {
     return handle.trim().removePrefix("@").lowercase()
@@ -682,7 +665,7 @@ private fun AboutHeroCard(
                         subtitle = stringResource(R.string.about_github_subtitle),
                         iconRes = R.drawable.github,
                         contentDescription = stringResource(R.string.about_cd_open_github_repo),
-                        onClick = { openUrl(context, "https://github.com/theovilardo/PixelPlayer") },
+                        onClick = { openUrl(context, "https://github.com/Darlopezcdd/PixelPlayer") },
                         modifier = Modifier.weight(1f),
                     )
                     SocialChip(
