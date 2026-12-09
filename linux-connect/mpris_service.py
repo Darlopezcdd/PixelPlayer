@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import asyncio
 import logging
 from typing import Awaitable, Callable, Dict, Optional
@@ -122,27 +120,27 @@ if DBUS_AVAILABLE:
             self._bridge = bridge
 
         @method()
-        def Next(self) -> None:
+        def Next(self):
             self._bridge._dispatch_action("next")
 
         @method()
-        def Previous(self) -> None:
+        def Previous(self):
             self._bridge._dispatch_action("previous")
 
         @method()
-        def PlayPause(self) -> None:
+        def PlayPause(self):
             self._bridge._dispatch_action("toggle_play")
 
         @method()
-        def Play(self) -> None:
+        def Play(self):
             self._bridge._dispatch_action("play")
 
         @method()
-        def Pause(self) -> None:
+        def Pause(self):
             self._bridge._dispatch_action("pause")
 
         @method()
-        def Stop(self) -> None:
+        def Stop(self):
             self._bridge._dispatch_action("pause")
 
         @dbus_property(access=PropertyAccess.READ)
