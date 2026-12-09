@@ -327,7 +327,14 @@ class PlayerViewModelTest {
             playbackDispatchStateHolder,
             mediaControllerSyncStateHolder,
             sessionToken,
-            mockMediaControllerFactory
+            mockMediaControllerFactory,
+            mockk<com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectSessionManager>(relaxed = true).apply {
+                every { state } returns MutableStateFlow(
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Idle
+                )
+                every { remoteEvents } returns MutableSharedFlow()
+                every { isConnected } returns false
+            }
         )
     }
 

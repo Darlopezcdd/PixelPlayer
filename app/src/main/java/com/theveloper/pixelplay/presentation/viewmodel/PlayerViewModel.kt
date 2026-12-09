@@ -96,6 +96,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -216,8 +217,12 @@ class PlayerViewModel @Inject constructor(
     private val playbackDispatchStateHolder: PlaybackDispatchStateHolder,
     private val mediaControllerSyncStateHolder: MediaControllerSyncStateHolder,
     private val sessionToken: SessionToken,
-    private val mediaControllerFactory: com.theveloper.pixelplay.data.media.MediaControllerFactory
+    private val mediaControllerFactory: com.theveloper.pixelplay.data.media.MediaControllerFactory,
+    val linuxConnectSessionManager: com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectSessionManager
 ) : ViewModel() {
+
+    val linuxConnectState: StateFlow<com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState> =
+        linuxConnectSessionManager.state
 
     private val _playerUiState = MutableStateFlow(PlayerUiState())
     val playerUiState: StateFlow<PlayerUiState> = _playerUiState.asStateFlow()
@@ -1531,6 +1536,66 @@ class PlayerViewModel @Inject constructor(
             userPreferencesRepository.migrateTabOrder()
         }
 
+        // PixelPlayer Linux Connect (music-only LAN handoff)
+        viewModelScope.launch {
+            var wasLinuxConnected = false
+            linuxConnectSessionManager.state.collect { state ->
+                val isNowConnected =
+                    state is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected
+                if (isNowConnected && !wasLinuxConnected) {
+                    val song = stablePlayerState.value.currentSong
+                    val posMs = currentPlaybackPosition.value
+                    if (stablePlayerState.value.isPlaying) {
+                        playbackDispatchStateHolder.playPause()
+                    }
+                    if (song != null) {
+                        linuxConnectSessionManager.sendTrack(song, posMs, autoPlay = true)
+                    }
+                }
+                wasLinuxConnected = isNowConnected
+            }
+        }
+        viewModelScope.launch {
+            stablePlayerState
+                .map { it.currentSong }
+                .distinctUntilChangedBy { it?.id }
+                .collect { song ->
+                    if (song != null && linuxConnectSessionManager.isConnected) {
+                        if (stablePlayerState.value.isPlaying) {
+                            playbackDispatchStateHolder.playPause()
+                        }
+                        linuxConnectSessionManager.sendTrack(song, 0L, autoPlay = true)
+                    }
+                }
+        }
+        viewModelScope.launch {
+            linuxConnectSessionManager.remoteEvents.collect { event ->
+                when (event) {
+                    is com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.TrackEnded,
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.Next -> {
+                        playbackStateHolder.nextSong()
+                    }
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.Previous -> {
+                        playbackStateHolder.previousSong()
+                    }
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.TogglePlay -> {
+                        playPause()
+                    }
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.Play -> {
+                        linuxConnectSessionManager.sendPlay()
+                    }
+                    com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.Pause -> {
+                        linuxConnectSessionManager.sendPause()
+                    }
+                    is com.theveloper.pixelplay.data.service.linuxconnect.LinuxRemoteEvent.Disconnected -> {
+                        if (event.lastPositionMs > 0L) {
+                            playbackStateHolder.seekTo(event.lastPositionMs)
+                        }
+                    }
+                }
+            }
+        }
+
         viewModelScope.launch {
             userPreferencesRepository.ensureLibrarySortDefaults()
         }
@@ -2441,9 +2506,24 @@ class PlayerViewModel @Inject constructor(
         playbackStateHolder.setSliderUiMounted(mounted)
     }
 
-    fun playPause() = playbackDispatchStateHolder.playPause()
+    fun playPause() {
+        val linuxState = linuxConnectSessionManager.state.value
+        if (linuxState is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected) {
+            if (linuxState.isPlaying) {
+                linuxConnectSessionManager.sendPause()
+            } else {
+                linuxConnectSessionManager.sendPlay()
+            }
+            return
+        }
+        playbackDispatchStateHolder.playPause()
+    }
 
     fun seekTo(position: Long) {
+        if (linuxConnectSessionManager.isConnected) {
+            linuxConnectSessionManager.sendSeek(position)
+            return
+        }
         playbackStateHolder.seekTo(position)
     }
 

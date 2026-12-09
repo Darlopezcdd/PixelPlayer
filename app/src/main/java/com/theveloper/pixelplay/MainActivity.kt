@@ -65,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -138,6 +139,7 @@ import com.theveloper.pixelplay.presentation.screens.SetupScreen
 import com.theveloper.pixelplay.presentation.viewmodel.MainViewModel
 import com.theveloper.pixelplay.presentation.viewmodel.PlayerViewModel
 import com.theveloper.pixelplay.data.update.AppUpdateManager
+import com.theveloper.pixelplay.presentation.components.LinuxConnectOverlay
 import com.theveloper.pixelplay.presentation.components.StartupOtaUpdateDialog
 import com.theveloper.pixelplay.ui.theme.PixelPlayTheme
 import com.theveloper.pixelplay.ui.theme.LocalShowScrollbar
@@ -336,7 +338,33 @@ class MainActivity : ComponentActivity() {
                                         // Repository-backed setup completion updates the gate automatically.
                                     })
                                 } else {
-                                    MainAppContent(playerViewModel, mainViewModel)
+                                    val linuxConnectState by playerViewModel.linuxConnectState.collectAsStateWithLifecycle()
+                                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                                    DisposableEffect(lifecycleOwner) {
+                                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                                            when (event) {
+                                                androidx.lifecycle.Lifecycle.Event.ON_START ->
+                                                    playerViewModel.linuxConnectSessionManager.startDiscovery()
+                                                androidx.lifecycle.Lifecycle.Event.ON_STOP ->
+                                                    playerViewModel.linuxConnectSessionManager.stopDiscovery()
+                                                else -> Unit
+                                            }
+                                        }
+                                        lifecycleOwner.lifecycle.addObserver(observer)
+                                        onDispose {
+                                            lifecycleOwner.lifecycle.removeObserver(observer)
+                                        }
+                                    }
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        MainAppContent(playerViewModel, mainViewModel)
+                                        LinuxConnectOverlay(
+                                            state = linuxConnectState,
+                                            onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
+                                            onDismissBanner = { playerViewModel.linuxConnectSessionManager.dismissBannerForSession() },
+                                            onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
+                                            onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) }
+                                        )
+                                    }
                                 }
                             }
                         }
