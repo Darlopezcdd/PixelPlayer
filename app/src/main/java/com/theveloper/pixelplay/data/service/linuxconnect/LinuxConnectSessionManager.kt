@@ -187,6 +187,9 @@ class LinuxConnectSessionManager @Inject constructor(
     ) {
         when (msg) {
             is LinuxServerMessage.AuthOk -> {
+                scope.launch {
+                    userPreferencesRepository.saveLinuxConnectLastHost(device.host)
+                }
                 _state.value = LinuxConnectState.Connected(
                     device = device.copy(hostName = msg.hostName)
                 )
@@ -205,6 +208,7 @@ class LinuxConnectSessionManager @Inject constructor(
             is LinuxServerMessage.PairAccepted -> {
                 scope.launch {
                     userPreferencesRepository.saveLinuxConnectPairedToken(device.hostId, msg.authToken)
+                    userPreferencesRepository.saveLinuxConnectLastHost(device.host)
                 }
                 _state.value = LinuxConnectState.Connected(
                     device = device.copy(hostName = msg.hostName)

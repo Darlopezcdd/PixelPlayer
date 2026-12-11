@@ -135,6 +135,7 @@ class UserPreferencesRepository @Inject constructor(
         val DEEZLOAD_DOWNLOAD_TREE_URI = stringPreferencesKey("deezload_download_tree_uri")
         val LINUX_CONNECT_PAIRED_TOKENS = stringPreferencesKey("linux_connect_paired_tokens")
         val LINUX_CONNECT_DEVICE_ID = stringPreferencesKey("linux_connect_device_id")
+        val LINUX_CONNECT_LAST_HOST = stringPreferencesKey("linux_connect_last_host")
         val HIDE_LOCAL_MEDIA = booleanPreferencesKey("hide_local_media")
         val TELEGRAM_TOPIC_DISPLAY_MODE = stringPreferencesKey("telegram_topic_display_mode")
         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
@@ -1433,6 +1434,15 @@ suspend fun markDirectoryRulesVersionApplied(version: Int) {
             val obj = runCatching { org.json.JSONObject(raw) }.getOrNull() ?: return@edit
             obj.remove(hostId)
             preferences[PreferencesKeys.LINUX_CONNECT_PAIRED_TOKENS] = obj.toString()
+        }
+    }
+
+    val linuxConnectLastHostFlow: Flow<String?> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.LINUX_CONNECT_LAST_HOST] }
+
+    suspend fun saveLinuxConnectLastHost(host: String) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.LINUX_CONNECT_LAST_HOST] = host
         }
     }
 

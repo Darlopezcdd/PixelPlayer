@@ -85,7 +85,17 @@ class PixelPlayConnectServer:
         lan_app = web.Application()
         lan_app.router.add_get("/ws", self._handle_lan_ws)
         async def _health(_: web.Request) -> web.Response:
-            return web.json_response({"ok": True, "v": 1})
+            return web.json_response(
+                {
+                    "ok": True,
+                    "service": "pixelplay",
+                    "v": 1,
+                    "id": self._store.host_config.host_id,
+                    "name": self._store.host_config.host_name,
+                    "port": self.actual_lan_port,
+                    "os": "fedora",
+                }
+            )
 
         lan_app.router.add_get("/health", _health)
         self._lan_runner = web.AppRunner(lan_app)
