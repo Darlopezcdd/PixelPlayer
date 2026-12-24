@@ -326,6 +326,7 @@ fun EqualizerScreen(
                     editingPresetName = uiState.editingPresetName,
                     onBandLevelChanged = { bandId, level ->
                         equalizerViewModel.setBandLevel(bandId, level)
+                        equalizerViewModel.saveActiveDeviceProfileIfEnabled()
                     },
                     viewMode = uiState.viewMode,
                     onSaveClick = { showSaveDialog = true },
@@ -334,6 +335,22 @@ fun EqualizerScreen(
                     },
                     onPresetsListClick = { showCustomPresetsSheet = true },
                     onUnpinClick = { }
+                )
+            }
+
+            // Audiophile 10-Band Float DSP + Auto-EQ + USB DAC Bit-Perfect
+            item(key = "audiophile_dsp_controls") {
+                com.theveloper.pixelplay.presentation.components.AudiophileDspCard(
+                    preampDb = uiState.preampDb,
+                    limiterEnabled = uiState.limiterEnabled,
+                    autoEqByDeviceEnabled = uiState.autoEqByDeviceEnabled,
+                    usbDacBitPerfectEnabled = uiState.usbDacBitPerfectEnabled,
+                    activeAudioRouteLabel = uiState.activeAudioRouteLabel,
+                    isUsbDacConnected = uiState.isUsbDacConnected,
+                    onPreampChange = { equalizerViewModel.setPreampDb(it) },
+                    onLimiterChange = { equalizerViewModel.setLimiterEnabled(it) },
+                    onAutoEqChange = { equalizerViewModel.setAutoEqByDeviceEnabled(it) },
+                    onUsbBitPerfectChange = { equalizerViewModel.setUsbDacBitPerfectEnabled(it) }
                 )
             }
             

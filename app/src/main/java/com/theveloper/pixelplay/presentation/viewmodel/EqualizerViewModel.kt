@@ -48,6 +48,12 @@ data class EqualizerUiState(
     val isLoudnessDismissed: Boolean = false,
     val customPresets: List<EqualizerPreset> = emptyList(), // Added
     val pinnedPresetsNames: List<String> = emptyList(), // Added
+    val preampDb: Float = 0f,
+    val limiterEnabled: Boolean = true,
+    val autoEqByDeviceEnabled: Boolean = true,
+    val usbDacBitPerfectEnabled: Boolean = false,
+    val activeAudioRouteLabel: String = "Altavoz del teléfono",
+    val isUsbDacConnected: Boolean = false,
 ) {
     // Computed property for accessible presets (Pinned)
     val accessiblePresets: List<EqualizerPreset>
@@ -70,6 +76,7 @@ class EqualizerViewModel @Inject constructor(
     private val equalizerManager: EqualizerManager,
     private val equalizerPreferencesRepository: EqualizerPreferencesRepository,
     private val dualPlayerEngine: DualPlayerEngine,
+    private val autoEqProfileManager: com.theveloper.pixelplay.data.equalizer.AutoEqProfileManager,
     @param:dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
 ) : ViewModel() {
     
@@ -98,8 +105,94 @@ class EqualizerViewModel @Inject constructor(
     
     init {
         initializeEqualizer()
+        observeAudiophileDspPreferences()
         observeEqualizerState()
         loadSystemVolume()
+    }
+
+    private fun observeAudiophileDspPreferences() {
+        viewModelScope.launch {
+            equalizerPreferencesRepository.dspPreampDbFlow.collect { preamp ->
+                equalizerManager.setPreampDb(preamp)
+                _uiState.update { it.copy(preampDb = preamp) }
+            }
+        }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.dspLimiterEnabledFlow.collect { enabled ->
+                equalizerManager.setLimiterEnabled(enabled)
+                _uiState.update { it.copy(limiterEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.autoEqByDeviceEnabledFlow.collect { enabled ->
+                _uiState.update { it.copy(autoEqByDeviceEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.usbDacBitPerfectEnabledFlow.collect { enabled ->
+                _uiState.update { it.copy(usbDacBitPerfectEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            autoEqProfileManager.activeRoute.collect { route ->
+                _uiState.update {
+                    it.copy(
+                        activeAudioRouteLabel = route.displayLabel,
+                        isUsbDacConnected = route.isUsbDac
+                    )
+                }
+            }
+        }
+    }
+
+    fun setPreampDb(preampDb: Float) {
+        val clamped = preampDb.coerceIn(-12f, 12f)
+        equalizerManager.setPreampDb(clamped)
+        _uiState.update { it.copy(preampDb = clamped) }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.setDspPreampDb(clamped)
+            saveActiveDeviceProfileIfEnabled()
+        }
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        equalizerManager.setLimiterEnabled(enabled)
+        _uiState.update { it.copy(limiterEnabled = enabled) }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.setDspLimiterEnabled(enabled)
+        }
+    }
+
+    fun setAutoEqByDeviceEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoEqByDeviceEnabled = enabled) }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.setAutoEqByDeviceEnabled(enabled)
+            if (enabled) saveActiveDeviceProfileIfEnabled()
+        }
+    }
+
+    fun setUsbDacBitPerfectEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(usbDacBitPerfectEnabled = enabled) }
+        viewModelScope.launch {
+            equalizerPreferencesRepository.setUsbDacBitPerfectEnabled(enabled)
+        }
+    }
+
+    fun saveActiveDeviceProfileIfEnabled() {
+        val current = _uiState.value
+        if (!current.autoEqByDeviceEnabled) return
+        val routeKey = autoEqProfileManager.activeRoute.value.profileKey
+        viewModelScope.launch {
+            equalizerPreferencesRepository.saveDeviceEqProfile(
+                deviceKey = routeKey,
+                profile = EqualizerPreferencesRepository.DeviceEqProfile(
+                    presetName = current.currentPreset.name,
+                    bandLevels = equalizerManager.bandLevels.value,
+                    preampDb = current.preampDb,
+                    enabled = current.isEnabled
+                )
+            )
+        }
     }
     
     private fun loadSystemVolume() {
