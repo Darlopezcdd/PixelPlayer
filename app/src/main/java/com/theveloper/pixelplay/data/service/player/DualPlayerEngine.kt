@@ -252,6 +252,11 @@ class DualPlayerEngine @Inject constructor(
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private val dspScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val dspProcessors = java.util.concurrent.CopyOnWriteArrayList<DspEqualizerAudioProcessor>()
+    private val deckDjFilters = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<ExoPlayer, com.theveloper.pixelplay.data.ai.dj.DjDeckFilterAudioProcessor>()
+    )
+    @Volatile
+    private var lastBuiltDjFilter: com.theveloper.pixelplay.data.ai.dj.DjDeckFilterAudioProcessor? = null
     private var duckVolumeJob: Job? = null
     private var microFadeJob: Job? = null
     @Volatile
@@ -1133,6 +1138,8 @@ class DualPlayerEngine @Inject constructor(
             ): AudioSink {
                 val dspProcessor = DspEqualizerAudioProcessor(equalizerManager.dspConfig.value)
                 dspProcessors.add(dspProcessor)
+                val djFilter = com.theveloper.pixelplay.data.ai.dj.DjDeckFilterAudioProcessor()
+                lastBuiltDjFilter = djFilter
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(hiFiModeEnabled || equalizerManager.dspConfig.value.enabled)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
@@ -1140,6 +1147,7 @@ class DualPlayerEngine @Inject constructor(
                         DefaultAudioSink.DefaultAudioProcessorChain(
                             HiResSampleRateCapAudioProcessor(),
                             SurroundDownmixProcessor(),
+                            djFilter,
                             dspProcessor
                         )
                     )
@@ -1235,6 +1243,10 @@ class DualPlayerEngine @Inject constructor(
                 .build()
             setHandleAudioBecomingNoisy(true)
             setWakeMode(C.WAKE_MODE_LOCAL)
+            lastBuiltDjFilter?.let { filter ->
+                deckDjFilters[this] = filter
+                lastBuiltDjFilter = null
+            }
             playWhenReady = false
         }
     }
@@ -1548,6 +1560,142 @@ class DualPlayerEngine @Inject constructor(
         playerB?.clearMediaItems()
 
         setPauseAtEndOfMediaItems(false)
+    }
+
+    /**
+     * Executes a live DJ beatmatched + Bass-Swap transition between Deck A (outgoing) and Deck B
+     * (incoming). Tempo-matches [playerB] using [PlaybackParameters] without changing pitch, performs
+     * a real mid-transition low-shelf Bass Swap via [DjDeckFilterAudioProcessor], and smoothly glides
+     * speed back to 1.0x after the deck swap.
+     */
+    fun performDjMixTransition(mixConfig: com.theveloper.pixelplay.data.ai.dj.DjMixConfig) {
+        transitionJob?.cancel()
+        transitionRunning = true
+        transitionStartedAtMs = SystemClock.elapsedRealtime()
+        transitionJob = scope.launch {
+            val outgoingPlayer = playerA
+            val incomingPlayer = playerB
+            val outgoingFilter = deckDjFilters[outgoingPlayer]
+            val incomingFilter = incomingPlayer?.let { deckDjFilters[it] }
+            try {
+                if (incomingPlayer == null || incomingPlayer.mediaItemCount == 0) {
+                    outgoingPlayer.volume = 1f
+                    setPauseAtEndOfMediaItems(false)
+                    return@launch
+                }
+
+                if (incomingPlayer.playbackState == Player.STATE_IDLE) incomingPlayer.prepare()
+                if (incomingPlayer.playbackState == Player.STATE_BUFFERING) {
+                    if (!awaitPlayerReady(incomingPlayer, 3500L)) {
+                        outgoingPlayer.volume = 1f
+                        setPauseAtEndOfMediaItems(false)
+                        return@launch
+                    }
+                }
+
+                val targetSpeed = mixConfig.beatmatchSpeedRatio.coerceIn(0.93f, 1.07f)
+                incomingPlayer.playbackParameters = PlaybackParameters(targetSpeed, 1.0f)
+
+                val outgoingStartVolume = outgoingPlayer.volume.coerceIn(0f, 1f)
+                incomingPlayer.volume = 0f
+                if (mixConfig.bassSwapEnabled) {
+                    outgoingFilter?.setBassGainDb(0f)
+                    incomingFilter?.setBassGainDb(-18f)
+                }
+
+                if (!outgoingPlayer.isPlaying && outgoingPlayer.playbackState == Player.STATE_READY) {
+                    outgoingPlayer.play()
+                }
+                incomingPlayer.playWhenReady = true
+                incomingPlayer.play()
+
+                incomingPlayer.repeatMode = outgoingPlayer.repeatMode
+                incomingPlayer.shuffleModeEnabled = outgoingPlayer.shuffleModeEnabled
+                outgoingPlayer.pauseAtEndOfMediaItems = true
+                incomingPlayer.pauseAtEndOfMediaItems = false
+                onTransitionDisplayPlayerListeners.forEach { it(incomingPlayer) }
+
+                val duration = mixConfig.transitionDurationMs.toLong().coerceAtLeast(1_500L)
+                val stepMs = 32L
+                val startedAtMs = SystemClock.elapsedRealtime()
+
+                while (true) {
+                    val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtMost(duration)
+                    val progress = (elapsed.toFloat() / duration).coerceIn(0f, 1f)
+
+                    // Equal-power DJ blend curve (smoother mashup overlap in the middle)
+                    val volIn = kotlin.math.sin(progress * kotlin.math.PI / 2.0).toFloat()
+                    val volOut = kotlin.math.cos(progress * kotlin.math.PI / 2.0).toFloat()
+                    val incomingTarget = incomingTrackReplayGainVolume ?: 1f
+                    incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
+                    outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
+
+                    // Mid-transition DJ Bass Swap (40%..65% window)
+                    if (mixConfig.bassSwapEnabled) {
+                        val swapT = ((progress - 0.40f) / 0.25f).coerceIn(0f, 1f)
+                        outgoingFilter?.setBassGainDb(-18f * swapT)
+                        incomingFilter?.setBassGainDb(-18f * (1f - swapT))
+                    }
+
+                    if (elapsed >= duration) break
+                    delay(stepMs)
+                }
+
+                outgoingFilter?.resetFlat()
+                incomingFilter?.resetFlat()
+                outgoingPlayer.volume = 0f
+                incomingPlayer.volume = incomingTrackReplayGainVolume ?: 1f
+                incomingTrackReplayGainVolume = null
+
+                removeMasterPlayerListeners(outgoingPlayer)
+                playerA = incomingPlayer
+                playerB = outgoingPlayer
+                activeWindowStartIndex = preparedWindowStartIndex
+                activePlayerUsesWindowedQueue = preparedPlayerUsesWindowedQueue
+                resetPreparedWindowState()
+
+                playerA.pauseAtEndOfMediaItems = false
+                playerB?.pauseAtEndOfMediaItems = false
+                addMasterPlayerListeners(playerA)
+                if (playerA.playWhenReady) requestAudioFocus()
+
+                onPlayerSwappedListeners.forEach { it(playerA) }
+                _activeAudioSessionId.value = playerA.audioSessionId
+
+                playerB?.pause()
+                playerB?.stop()
+                playerB?.clearMediaItems()
+                setPauseAtEndOfMediaItems(false)
+
+                // Smoothly glide tempo back to natural 1.0x over 3.5 seconds
+                if (kotlin.math.abs(targetSpeed - 1.0f) > 0.005f) {
+                    val activeDeck = playerA
+                    scope.launch {
+                        val steps = 20
+                        for (i in 1..steps) {
+                            val frac = i.toFloat() / steps.toFloat()
+                            val speed = targetSpeed + (1.0f - targetSpeed) * frac
+                            runCatching { activeDeck.playbackParameters = PlaybackParameters(speed, 1.0f) }
+                            delay(175L)
+                        }
+                        runCatching { activeDeck.playbackParameters = PlaybackParameters(1.0f, 1.0f) }
+                    }
+                }
+            } catch (e: Exception) {
+                if (e !is kotlinx.coroutines.CancellationException) {
+                    Timber.tag("TransitionDebug").e(e, "Error performing DJ mix transition")
+                }
+                outgoingPlayer.volume = 1f
+                setPauseAtEndOfMediaItems(false)
+                playerB?.stop()
+            } finally {
+                outgoingFilter?.resetFlat()
+                incomingFilter?.resetFlat()
+                transitionRunning = false
+                lastTransitionFinishedAtMs = SystemClock.elapsedRealtime()
+                onTransitionFinishedListeners.forEach { it() }
+            }
+        }
     }
 
     private fun ensureQueueSnapshot(): List<MediaItem> {

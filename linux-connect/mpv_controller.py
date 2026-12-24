@@ -4,10 +4,180 @@ import asyncio
 import json
 import logging
 import os
+import shutil
+import time
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
 logger = logging.getLogger("pixelplay.mpv")
+
+
+class FfplayPlayerController:
+    """Fallback headless audio player using ffplay when mpv is not installed."""
+
+    def __init__(
+        self,
+        on_track_ended: Optional[Callable[[], Awaitable[None]]] = None,
+        on_state_changed: Optional[Callable[[bool, int, int, float], Awaitable[None]]] = None,
+    ) -> None:
+        self._on_track_ended = on_track_ended
+        self._on_state_changed = on_state_changed
+        self._proc: Optional[asyncio.subprocess.Process] = None
+        self._watch_task: Optional[asyncio.Task] = None
+        self._poll_task: Optional[asyncio.Task] = None
+        self._stream_url: str = ""
+        self._playing: bool = False
+        self._position_ms: int = 0
+        self._started_monotonic: float = 0.0
+        self._base_position_ms: int = 0
+        self._volume: float = 1.0
+        self._suppress_eof: bool = False
+
+    async def start(self) -> None:
+        if self._poll_task is None:
+            self._poll_task = asyncio.create_task(self._poll_position())
+
+    async def shutdown(self) -> None:
+        if self._poll_task:
+            self._poll_task.cancel()
+        await self.stop()
+
+    async def _spawn(self, stream_url: str, start_ms: int) -> None:
+        await self._kill_proc(suppress_eof=True)
+        self._stream_url = stream_url
+        self._base_position_ms = max(0, start_ms)
+        self._position_ms = self._base_position_ms
+        self._started_monotonic = time.monotonic()
+        self._suppress_eof = False
+
+        vol_int = max(0, min(100, int(self._volume * 100)))
+        args = [
+            "ffplay",
+            "-nodisp",
+            "-autoexit",
+            "-loglevel",
+            "quiet",
+            "-volume",
+            str(vol_int),
+        ]
+        if start_ms > 0:
+            args.extend(["-ss", f"{start_ms / 1000.0:.2f}"])
+        args.append(stream_url)
+
+        self._proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        self._playing = True
+        self._watch_task = asyncio.create_task(self._watch_exit(self._proc))
+
+    async def _watch_exit(self, proc: asyncio.subprocess.Process) -> None:
+        try:
+            await proc.wait()
+            if self._proc is proc:
+                self._proc = None
+                self._playing = False
+                if not self._suppress_eof and self._on_track_ended:
+                    await self._on_track_ended()
+        except asyncio.CancelledError:
+            pass
+
+    async def _kill_proc(self, suppress_eof: bool) -> None:
+        self._suppress_eof = suppress_eof
+        proc = self._proc
+        self._proc = None
+        if proc and proc.returncode is None:
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=1.5)
+            except Exception:
+                proc.kill()
+
+    async def _poll_position(self) -> None:
+        try:
+            while True:
+                await asyncio.sleep(0.5)
+                if not self._playing:
+                    continue
+                elapsed_ms = int((time.monotonic() - self._started_monotonic) * 1000)
+                self._position_ms = self._base_position_ms + max(0, elapsed_ms)
+                if self._on_state_changed:
+                    await self._on_state_changed(True, self._position_ms, 0, self._volume)
+        except asyncio.CancelledError:
+            pass
+
+    async def load_track(self, stream_url: str, position_ms: int, auto_play: bool) -> None:
+        await self.start()
+        self._stream_url = stream_url
+        self._base_position_ms = max(0, position_ms)
+        self._position_ms = self._base_position_ms
+        if auto_play:
+            await self._spawn(stream_url, position_ms)
+        else:
+            await self._kill_proc(suppress_eof=True)
+            self._playing = False
+        if self._on_state_changed:
+            await self._on_state_changed(self._playing, self._position_ms, 0, self._volume)
+
+    async def play(self) -> None:
+        if self._playing or not self._stream_url:
+            return
+        await self._spawn(self._stream_url, self._position_ms)
+        if self._on_state_changed:
+            await self._on_state_changed(True, self._position_ms, 0, self._volume)
+
+    async def pause(self) -> None:
+        if not self._playing:
+            return
+        elapsed_ms = int((time.monotonic() - self._started_monotonic) * 1000)
+        self._position_ms = self._base_position_ms + max(0, elapsed_ms)
+        self._playing = False
+        await self._kill_proc(suppress_eof=True)
+        if self._on_state_changed:
+            await self._on_state_changed(False, self._position_ms, 0, self._volume)
+
+    async def seek(self, position_ms: int) -> None:
+        self._position_ms = max(0, position_ms)
+        self._base_position_ms = self._position_ms
+        if self._playing and self._stream_url:
+            await self._spawn(self._stream_url, self._position_ms)
+        if self._on_state_changed:
+            await self._on_state_changed(self._playing, self._position_ms, 0, self._volume)
+
+    async def set_volume(self, volume: float) -> None:
+        self._volume = max(0.0, min(1.0, float(volume)))
+        # Also adjust PulseAudio sink volume when running headless with ffplay
+        if shutil.which("pactl"):
+            pct = max(0, min(100, int(self._volume * 100)))
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%",
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.DEVNULL,
+                )
+                await asyncio.wait_for(proc.wait(), timeout=2.0)
+            except Exception:
+                pass
+        if self._on_state_changed:
+            await self._on_state_changed(self._playing, self._position_ms, 0, self._volume)
+
+    async def stop(self) -> None:
+        self._playing = False
+        self._position_ms = 0
+        await self._kill_proc(suppress_eof=True)
+
+
+def create_best_player_controller(
+    on_track_ended: Optional[Callable[[], Awaitable[None]]] = None,
+    on_state_changed: Optional[Callable[[bool, int, int, float], Awaitable[None]]] = None,
+):
+    if shutil.which("mpv"):
+        return MpvPlayerController(on_track_ended=on_track_ended, on_state_changed=on_state_changed)
+    if shutil.which("ffplay"):
+        logger.info("mpv not found; using ffplay fallback audio backend")
+        return FfplayPlayerController(on_track_ended=on_track_ended, on_state_changed=on_state_changed)
+    raise RuntimeError("Neither mpv nor ffplay is installed")
 
 
 class MpvPlayerController:

@@ -8,7 +8,7 @@ from typing import Dict
 from avahi_advertiser import AvahiAdvertiser
 from config import ConnectConfigStore
 from mpris_service import MprisBridge
-from mpv_controller import MpvPlayerController
+from mpv_controller import create_best_player_controller
 from server import PixelPlayConnectServer
 
 logging.basicConfig(
@@ -54,7 +54,7 @@ async def run() -> None:
         if server_ref:
             await server_ref[0].send_remote_action(action)
 
-    player = MpvPlayerController(
+    player = create_best_player_controller(
         on_track_ended=on_track_ended,
         on_state_changed=on_state_changed,
     )
