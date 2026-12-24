@@ -42,7 +42,7 @@ class MpvPlayerController:
                 sock.unlink()
             except OSError:
                 pass
-        self._proc = await asyncio.create_subprocess_exec(
+        mpv_args = [
             "mpv",
             "--no-video",
             "--audio-display=no",
@@ -50,6 +50,13 @@ class MpvPlayerController:
             "--really-quiet",
             "--force-window=no",
             f"--input-ipc-server={self.socket_path}",
+        ]
+        audio_out = os.environ.get("PIXELPLAY_AUDIO_OUT", "").strip()
+        if audio_out:
+            mpv_args.append(f"--ao={audio_out}")
+
+        self._proc = await asyncio.create_subprocess_exec(
+            *mpv_args,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )

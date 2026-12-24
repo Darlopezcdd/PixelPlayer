@@ -257,3 +257,113 @@ async def test_disconnect_stops_mpv_and_emits_disconnected_ui(connect_env):
             assert ui_disc["uiState"] == "disconnected"
             assert player.stopped_count >= 1
             assert mpris.cleared_count >= 1
+
+
+@pytest.mark.asyncio
+async def test_headless_speaker_health_and_ui_http_endpoints(tmp_path: Path):
+    store = ConnectConfigStore(
+        config_dir=tmp_path,
+        host_name_override="AIO-Bocinas",
+        os_type_override="linux-speaker",
+        device_role_override="speaker",
+        enable_mpris_override=False,
+    )
+    assert store.host_config.device_role == "speaker"
+    assert store.host_config.os_type == "linux-speaker"
+    assert store.host_config.enable_mpris is False
+
+    player = FakePlayerController()
+    mpris = FakeMprisBridge()
+    srv = PixelPlayConnectServer(
+        config_store=store,
+        player=player,
+        mpris=mpris,
+        lan_host="127.0.0.1",
+        lan_port=0,
+        ui_host="127.0.0.1",
+        ui_port=0,
+    )
+    await srv.start()
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(f"http://127.0.0.1:{srv.actual_lan_port}/health") as resp:
+                assert resp.status == 200
+                health = await resp.json()
+                assert health["ok"] is True
+                assert health["name"] == "AIO-Bocinas"
+                assert health["role"] == "speaker"
+                assert health["os"] == "linux-speaker"
+
+            async with session.get(f"http://127.0.0.1:{srv.actual_ui_port}/ui/state") as resp:
+                assert resp.status == 200
+                state = await resp.json()
+                assert state["uiState"] == "idle"
+                assert state["role"] == "speaker"
+                assert state["pairedDevices"] == []
+    finally:
+        await srv.stop()
+
+
+@pytest.mark.asyncio
+async def test_ui_set_volume_and_revoke_device_disconnects_phone(connect_env):
+    srv, store, player, _ = connect_env
+    token = store.add_paired_device("phone-x", "Pixel 9")
+
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(f"http://127.0.0.1:{srv.actual_lan_port}/ws") as phone_ws:
+            await phone_ws.send_json(
+                {
+                    "type": "hello",
+                    "protocolVersion": 1,
+                    "deviceId": "phone-x",
+                    "deviceName": "Pixel 9",
+                    "batteryPct": 88,
+                    "authToken": token,
+                }
+            )
+            assert (await phone_ws.receive_json(timeout=2))["type"] == "auth_ok"
+
+            # Set volume via local HTTP UI action
+            async with session.post(
+                f"http://127.0.0.1:{srv.actual_ui_port}/ui/action",
+                json={"action": "set_volume", "volume": 0.45},
+            ) as resp:
+                assert resp.status == 200
+            assert abs(player.volume - 0.45) < 0.01
+
+            # Revoke paired device via local HTTP UI action
+            async with session.post(
+                f"http://127.0.0.1:{srv.actual_ui_port}/ui/action",
+                json={"action": "revoke_device", "deviceId": "phone-x"},
+            ) as resp:
+                assert resp.status == 200
+            assert not store.verify_token("phone-x", token)
+            close_msg = await phone_ws.receive(timeout=2)
+            assert close_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+
+
+@pytest.mark.asyncio
+async def test_lan_unpair_revokes_token_and_disconnects(connect_env):
+    srv, store, _, _ = connect_env
+    token = store.add_paired_device("phone-z", "Pixel 9")
+
+    async with aiohttp.ClientSession() as session:
+        async with session.ws_connect(f"http://127.0.0.1:{srv.actual_lan_port}/ws") as phone_ws:
+            await phone_ws.send_json(
+                {
+                    "type": "hello",
+                    "protocolVersion": 1,
+                    "deviceId": "phone-z",
+                    "deviceName": "Pixel 9",
+                    "batteryPct": 75,
+                    "authToken": token,
+                }
+            )
+            assert (await phone_ws.receive_json(timeout=2))["type"] == "auth_ok"
+
+            await phone_ws.send_json({"type": "unpair"})
+            close_msg = await phone_ws.receive(timeout=2)
+            assert close_msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED)
+
+    assert not store.verify_token("phone-z", token)
+

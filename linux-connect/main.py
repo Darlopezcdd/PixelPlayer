@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from typing import Dict
 
 from avahi_advertiser import AvahiAdvertiser
 from config import ConnectConfigStore
@@ -15,6 +16,23 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("pixelplay.main")
+
+
+class NullMprisBridge:
+    async def start(self) -> None:
+        logger.info("Running in headless mode (MPRIS2 disabled)")
+
+    async def stop(self) -> None:
+        pass
+
+    async def update_track(self, track: Dict[str, object]) -> None:
+        pass
+
+    async def set_playback_status(self, is_playing: bool, position_ms: int) -> None:
+        pass
+
+    async def clear(self) -> None:
+        pass
 
 
 async def run() -> None:
@@ -40,7 +58,11 @@ async def run() -> None:
         on_track_ended=on_track_ended,
         on_state_changed=on_state_changed,
     )
-    mpris = MprisBridge(on_remote_action=on_remote_action)
+    mpris = (
+        MprisBridge(on_remote_action=on_remote_action)
+        if store.host_config.enable_mpris
+        else NullMprisBridge()
+    )
     server = PixelPlayConnectServer(config_store=store, player=player, mpris=mpris)
     server_ref.append(server)
     avahi = AvahiAdvertiser(store.host_config)
@@ -50,8 +72,10 @@ async def run() -> None:
     await avahi.start()
 
     logger.info(
-        "pixelplay-connectd ready: host='%s' lan=:%d ui=127.0.0.1:%d",
+        "pixelplay-connectd ready: host='%s' role='%s' os='%s' lan=:%d ui=127.0.0.1:%d",
         store.host_config.host_name,
+        store.host_config.device_role,
+        store.host_config.os_type,
         server.actual_lan_port,
         server.actual_ui_port,
     )

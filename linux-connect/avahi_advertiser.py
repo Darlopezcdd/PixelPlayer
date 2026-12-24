@@ -30,7 +30,8 @@ class AvahiAdvertiser:
                 str(self._cfg.lan_port),
                 "v=1",
                 f"id={self._cfg.host_id}",
-                "os=fedora",
+                f"os={self._cfg.os_type}",
+                f"role={self._cfg.device_role}",
                 f"name={self._cfg.host_name}",
             ]
         )

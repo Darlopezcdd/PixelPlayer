@@ -1,0 +1,20 @@
+[Unit]
+Description=PixelPlayer Connect Wi-Fi Speaker Daemon (Headless)
+After=network-online.target sound.target avahi-daemon.service
+
+[Service]
+Type=simple
+Nice=10
+MemoryMax=128M
+Environment=PIXELPLAY_ROLE=speaker
+Environment=PIXELPLAY_OS=linux-speaker
+Environment=PIXELPLAY_DISABLE_MPRIS=1
+Environment=PIXELPLAY_AUDIO_OUT=pulse
+EnvironmentFile=-%h/.config/pixelplay-connect/speaker.env
+WorkingDirectory=%h/.local/share/pixelplay-connect
+ExecStart=%h/.local/share/pixelplay-connect/.venv/bin/python3 %h/.local/share/pixelplay-connect/main.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
