@@ -224,6 +224,22 @@ class PlayerViewModel @Inject constructor(
     val linuxConnectState: StateFlow<com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState> =
         linuxConnectSessionManager.state
 
+    private val _isCarModeActive = MutableStateFlow(false)
+    val isCarModeActive: StateFlow<Boolean> = _isCarModeActive.asStateFlow()
+
+    val carModeAutoBluetooth: StateFlow<Boolean> = userPreferencesRepository.carModeAutoBluetoothFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun setCarModeActive(active: Boolean) {
+        _isCarModeActive.value = active
+    }
+
+    fun setCarModeAutoBluetooth(enabled: Boolean) {
+        viewModelScope.launch {
+            userPreferencesRepository.setCarModeAutoBluetooth(enabled)
+        }
+    }
+
     private val _playerUiState = MutableStateFlow(PlayerUiState())
     val playerUiState: StateFlow<PlayerUiState> = _playerUiState.asStateFlow()
 
@@ -1614,6 +1630,18 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                 }
+            }
+        }
+
+        // Auto-launch Car Mode when Bluetooth audio connects (rising edge only so manual exit stays exited)
+        viewModelScope.launch {
+            var wasBluetoothConnected = false
+            connectivityStateHolder.bluetoothAudioDeviceStates.collect { devices ->
+                val isNowBt = devices.isNotEmpty()
+                if (isNowBt && !wasBluetoothConnected && carModeAutoBluetooth.value) {
+                    _isCarModeActive.value = true
+                }
+                wasBluetoothConnected = isNowBt
             }
         }
 
