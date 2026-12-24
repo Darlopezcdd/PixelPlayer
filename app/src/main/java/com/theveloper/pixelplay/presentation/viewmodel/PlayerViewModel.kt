@@ -235,6 +235,10 @@ class PlayerViewModel @Inject constructor(
             allSongs = localSnapshot,
             onPlaySetlist = { songs, startSong, queueName ->
                 playSongs(songsToPlay = songs, startSong = startSong, queueName = queueName)
+            },
+            onAppendSongs = { newSongs ->
+                val items = newSongs.map { com.theveloper.pixelplay.utils.MediaItemBuilder.build(it) }
+                mediaController?.addMediaItems(items)
             }
         )
     }

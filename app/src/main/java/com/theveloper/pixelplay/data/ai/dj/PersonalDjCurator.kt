@@ -2,12 +2,12 @@ package com.theveloper.pixelplay.data.ai.dj
 
 import com.google.gson.JsonParser
 import com.theveloper.pixelplay.data.ai.AiHandler
-import com.theveloper.pixelplay.data.ai.AiResponseCleaner
 import com.theveloper.pixelplay.data.ai.AiSystemPromptType
 import com.theveloper.pixelplay.data.model.Song
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.random.Random
 
 data class CuratedDjSetResult(
     val items: List<DjSetItem>,
@@ -15,9 +15,10 @@ data class CuratedDjSetResult(
 )
 
 /**
- * Uses PixelPlayer's configured Gemini AI provider (via [AiHandler]) as the DJ Brain & MC:
- * receives ONLY local songs metadata, orders them for harmonic/BPM/energy flow, chooses
- * transition styles (bass_swap / mashup_blend / smooth_fade) and writes short Spanish DJ intros.
+ * Uses PixelPlayer's configured AI provider (via [AiHandler]) as the DJ Brain & MC:
+ * receives a rotated, non-repeating slice of ONLY local songs metadata, orders them for
+ * harmonic/BPM/energy flow, chooses pro club transitions (`mashup_blend`, `filter_echo_out`,
+ * `bass_swap`, `drop_cut`, `smooth_fade`), and writes short Spanish DJ intros.
  *
  * Gracefully falls back to [DjTrackAnalyzer.buildOfflineDjSetlist] when offline or no API key is set.
  */
@@ -33,42 +34,78 @@ class PersonalDjCurator @Inject constructor(
 
     suspend fun curateSetlist(
         allSongs: List<Song>,
-        mood: DjMood
+        mood: DjMood,
+        excludeSongIds: Set<String> = emptySet(),
+        waveNumber: Int = 1,
+        anchorBpm: Float? = null,
+        intensity: DjMixIntensity = DjMixIntensity.CLUB_PRO,
+        cachedFeatures: Map<String, DjAudioFeatures> = emptyMap()
     ): CuratedDjSetResult {
         val localSongs = allSongs.filter(DjTrackAnalyzer::isLocalSong)
         if (localSongs.isEmpty()) {
             return CuratedDjSetResult(emptyList(), poweredByGemini = false)
         }
 
-        val profiled = localSongs.associateBy({ it.id }, { DjTrackAnalyzer.profileSong(it) })
-        val topCandidates = localSongs
-            .sortedByDescending { song ->
-                val prof = profiled[song.id]!!
-                DjTrackAnalyzer.scoreForMood(prof, mood)
-            }
-            .take(MAX_CATALOG_CANDIDATES)
+        val freshSongs = localSongs.filter { it.id !in excludeSongIds }
+        val pool = if (freshSongs.size >= minOf(8, localSongs.size)) freshSongs else localSongs
 
-        val catalogLines = topCandidates.joinToString("\n") { s ->
+        val profiled = pool.associateBy(
+            { it.id },
+            { DjTrackAnalyzer.profileSong(it, cachedFeatures[it.id]) }
+        )
+
+        // Rotated & diverse candidate slice so every session and wave feels genuinely new:
+        // 65% mood-strong shuffled picks + 35% discovery from the rest of the fresh library.
+        val rng = Random(System.currentTimeMillis() xor waveNumber.toLong() xor mood.ordinal.toLong())
+        val scoredPool = pool.sortedByDescending { song ->
+            val prof = profiled[song.id]!!
+            DjTrackAnalyzer.scoreForMood(prof, mood) + rng.nextFloat() * 0.25f
+        }
+        val primaryLimit = (MAX_CATALOG_CANDIDATES * 0.65f).toInt().coerceAtLeast(20)
+        val topMoodPicks = scoredPool.take(primaryLimit * 2).shuffled(rng).take(primaryLimit)
+        val discoveryPicks = scoredPool.drop(primaryLimit).shuffled(rng)
+            .take(MAX_CATALOG_CANDIDATES - topMoodPicks.size)
+        val candidates = (topMoodPicks + discoveryPicks).distinctBy { it.id }.take(MAX_CATALOG_CANDIDATES)
+
+        val catalogLines = candidates.joinToString("\n") { s ->
             val p = profiled[s.id]!!
             val durSec = (s.duration / 1000L).coerceAtLeast(30L)
             """{"id":"${s.id}","t":"${s.title.replace("\"", "'")}","a":"${s.displayArtist.replace("\"", "'")}","g":"${s.genre.orEmpty().replace("\"", "'")}","bpm":${p.estimatedBpm.toInt()},"dur":$durSec}"""
         }
 
+        val intensityGuide = when (intensity) {
+            DjMixIntensity.LONG_MASHUPS ->
+                "ESTILO MASHUPS PRO: prioriza transiciones largas 'mashup_blend' (13 a 18 segundos, montando la voz saliente sobre la base entrante) cuando los BPM estén a ±10 BPM, alternando con 'filter_echo_out' (10-12s)."
+            DjMixIntensity.CLUB_PRO ->
+                "ESTILO CLUB PRO: combina los 4 estilos de discoteca según la energía: 'mashup_blend' (13-16s) para temas con BPM cercano, 'filter_echo_out' (9-12s) para barrido Pioneer con eco, 'bass_swap' (9-12s) para groove limpio, y 'drop_cut' (5-6s) para golpes sorpresa de fiesta."
+            DjMixIntensity.GENTLE ->
+                "ESTILO SUAVE: usa 'smooth_fade' (8-10s) y ocasionalmente 'filter_echo_out' suave (9s), respetando las letras."
+        }
+
         val moodInstructions = when (mood) {
-            DjMood.PARTY -> "MODO FIESTA: prioriza ritmo alto, baile, reggaeton, pop, electronica, hits movidos. Usa transiciones 'bass_swap' o 'mashup_blend' de 7 a 11 segundos, con cueInSec entre 4 y 12s para saltar intros lentos en tracks posteriores."
-            DjMood.SAD -> "MODO TRISTE: prioriza baladas, nostalgia, desamor, canciones lentas/emotivas. Usa transiciones 'smooth_fade' de 7 a 10 segundos con cueInSec=0 para respetar la letra e intros."
-            DjMood.CHILL -> "MODO FLOW: progresion organica de energia media, vibra continua y armonica. Combina 'mashup_blend' y 'bass_swap' de 6 a 9 segundos."
+            DjMood.PARTY -> "MODO FIESTA: reggaeton, electrónica, dance, perreo, hits bailables, subiendo la energía por olas. Usa cueInSec entre 4 y 14s para saltar intros lentos."
+            DjMood.SAD -> "MODO TRISTE: baladas, nostalgia, desamor, canciones lentas y emotivas. Usa cueInSec=0 para respetar letras e intros."
+            DjMood.CHILL -> "MODO FLOW: progresión orgánica y armónica de energía media-alta, sin cortes bruscos."
+        }
+
+        val continuityHint = if (anchorBpm != null) {
+            "Esta es la TANDA #$waveNumber de un set infinito en vivo: empieza cerca de ${anchorBpm.toInt()} BPM para enganchar con la canción actual y varía artistas."
+        } else {
+            "Esta es una sesión fresca (#${rng.nextInt(1000, 9999)}): sorprende variando artistas y NO repitas el mismo artista seguido."
         }
 
         val prompt = """
-            Eres el DJ personal de PixelPlayer (estilo DJ Livi pero con mezclas reales de club).
+            Eres un DJ profesional de discoteca en PixelPlayer (estilo DJ Livi + Pioneer DJM).
             Reglas estrictas:
             1. SOLO puedes usar canciones del catalogo LOCAL proporcionado abajo (mismo "id" exacto).
-            2. Selecciona hasta $TARGET_SET_SIZE canciones ordenadas por progresion natural de BPM y ambiente.
+            2. Selecciona hasta $TARGET_SET_SIZE canciones ordenadas por progresión fluida de BPM y energía.
             3. $moodInstructions
-            4. Agrega "djComment" corto (1 frase energética o emotiva en español, máximo 14 palabras) SOLO en la primera canción y cada 3-4 canciones (null en las demás).
-            5. Responde ÚNICAMENTE con un JSON válido (sin markdown ni texto extra) con esta estructura:
-            {"tracks":[{"id":"...","bpm":120,"cueInSec":0,"transitionSec":9,"mixStyle":"bass_swap","djComment":"..."}]}
+            4. $intensityGuide
+            5. $continuityHint
+            6. Valores válidos de "mixStyle": "mashup_blend", "filter_echo_out", "bass_swap", "drop_cut", "smooth_fade".
+            7. Agrega "djComment" corto (1 frase natural de DJ en español, máximo 14 palabras) SOLO en la primera canción y cada 3-4 canciones (null en las demás).
+            8. Responde ÚNICAMENTE con un JSON válido (sin markdown ni texto extra) con esta estructura:
+            {"tracks":[{"id":"...","bpm":120,"cueInSec":6,"transitionSec":14,"mixStyle":"mashup_blend","djComment":"..."}]}
 
             CATALOGO LOCAL:
             $catalogLines
@@ -78,8 +115,8 @@ class PersonalDjCurator @Inject constructor(
             aiHandler.generateContent(
                 prompt = prompt,
                 type = AiSystemPromptType.PLAYLIST,
-                temperature = 0.65f,
-                context = "Personal AI DJ mode=${mood.name}"
+                temperature = 0.85f,
+                context = "Personal AI DJ mode=${mood.name} wave=$waveNumber intensity=${intensity.name}"
             )
         }.onFailure { err ->
             Timber.tag(TAG).w(err, "Gemini DJ curation failed; falling back to local offline DJ engine")
@@ -88,9 +125,10 @@ class PersonalDjCurator @Inject constructor(
         if (!aiResponse.isNullOrBlank()) {
             val parsed = parseAiSetlistJson(
                 rawJson = aiResponse,
-                songById = localSongs.associateBy { it.id },
+                songById = pool.associateBy { it.id },
                 profiles = profiled,
-                mood = mood
+                mood = mood,
+                isContinuationWave = anchorBpm != null
             )
             if (parsed.size >= 2) {
                 return CuratedDjSetResult(items = parsed, poweredByGemini = true)
@@ -98,7 +136,16 @@ class PersonalDjCurator @Inject constructor(
         }
 
         return CuratedDjSetResult(
-            items = DjTrackAnalyzer.buildOfflineDjSetlist(localSongs, mood, maxTracks = TARGET_SET_SIZE),
+            items = DjTrackAnalyzer.buildOfflineDjSetlist(
+                allSongs = localSongs,
+                mood = mood,
+                maxTracks = TARGET_SET_SIZE,
+                excludeSongIds = excludeSongIds,
+                anchorBpm = anchorBpm,
+                intensity = intensity,
+                cachedFeatures = cachedFeatures,
+                random = rng
+            ),
             poweredByGemini = false
         )
     }
@@ -107,7 +154,8 @@ class PersonalDjCurator @Inject constructor(
         rawJson: String,
         songById: Map<String, Song>,
         profiles: Map<String, DjTrackProfile>,
-        mood: DjMood
+        mood: DjMood,
+        isContinuationWave: Boolean = false
     ): List<DjSetItem> {
         val cleaned = rawJson.trim()
             .removePrefix("```json")
@@ -132,14 +180,28 @@ class PersonalDjCurator @Inject constructor(
                     val song = songById[id] ?: continue
                     val profile = profiles[id] ?: DjTrackAnalyzer.profileSong(song)
 
-                    val bpm = obj.get("bpm")?.takeIf { !it.isJsonNull }?.asFloat
-                        ?.takeIf { it in 55f..190f } ?: profile.estimatedBpm
-                    val maxCueInMs = (song.duration / 4L).coerceAtMost(20_000L)
-                    val cueInMs = ((obj.get("cueInSec")?.takeIf { !it.isJsonNull }?.asLong ?: 0L) * 1000L)
-                        .coerceIn(0L, maxCueInMs)
-                    val transitionMs = ((obj.get("transitionSec")?.takeIf { !it.isJsonNull }?.asInt ?: (mood.defaultTransitionMs / 1000)) * 1000)
-                        .coerceIn(4_000, 12_000)
+                    val bpm = if (profile.isAudioAnalyzed) {
+                        profile.estimatedBpm
+                    } else {
+                        obj.get("bpm")?.takeIf { !it.isJsonNull }?.asFloat
+                            ?.takeIf { it in 55f..190f } ?: profile.estimatedBpm
+                    }
+                    val maxCueInMs = (song.duration / 4L).coerceAtMost(22_000L)
+                    val cueInMs = if (profile.isAudioAnalyzed && mood != DjMood.SAD) {
+                        profile.suggestedCueInMs.coerceIn(0L, maxCueInMs)
+                    } else {
+                        ((obj.get("cueInSec")?.takeIf { !it.isJsonNull }?.asLong ?: 0L) * 1000L)
+                            .coerceIn(0L, maxCueInMs)
+                    }
                     val mixStyle = DjMixStyle.fromWire(obj.get("mixStyle")?.takeIf { !it.isJsonNull }?.asString)
+                    val defaultDur = when (mixStyle) {
+                        DjMixStyle.MASHUP_BLEND -> 15_000
+                        DjMixStyle.DROP_CUT -> 5_500
+                        else -> mood.defaultTransitionMs
+                    }
+                    val transitionMs = ((obj.get("transitionSec")?.takeIf { !it.isJsonNull }?.asInt?.times(1000))
+                        ?: defaultDur).coerceIn(4_500, 18_500)
+
                     val comment = obj.get("djComment")?.takeIf { !it.isJsonNull }?.asString?.trim()
                         ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
 
@@ -147,10 +209,13 @@ class PersonalDjCurator @Inject constructor(
                         DjSetItem(
                             song = song,
                             estimatedBpm = bpm,
-                            cueInMs = if (isEmpty()) 0L else cueInMs,
+                            cueInMs = if (isEmpty() && !isContinuationWave) 0L else cueInMs,
                             transitionDurationMs = transitionMs,
                             mixStyle = mixStyle,
-                            djComment = comment
+                            djComment = comment,
+                            beatPhaseMs = profile.beatPhaseMs,
+                            outroLeadMs = profile.suggestedOutroLeadMs,
+                            isAudioAnalyzed = profile.isAudioAnalyzed
                         )
                     )
                 }

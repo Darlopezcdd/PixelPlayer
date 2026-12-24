@@ -1596,11 +1596,47 @@ class DualPlayerEngine @Inject constructor(
                 val targetSpeed = mixConfig.beatmatchSpeedRatio.coerceIn(0.93f, 1.07f)
                 incomingPlayer.playbackParameters = PlaybackParameters(targetSpeed, 1.0f)
 
+                // Beat-grid phase alignment: wait up to 1 beat so Deck B's kick lands right on Deck A's kick
+                val bpm = mixConfig.outgoingBpm.coerceIn(70f, 175f)
+                val beatMs = (60_000f / bpm).toLong().coerceIn(320L, 860L)
+                val dottedEighthEchoMs = (beatMs * 0.75f).coerceIn(220f, 680f)
+                if (mixConfig.bassSwapEnabled && outgoingPlayer.isPlaying) {
+                    val curPos = outgoingPlayer.currentPosition.coerceAtLeast(0L)
+                    val offsetInBeat = ((curPos - mixConfig.outgoingBeatPhaseMs) % beatMs + beatMs) % beatMs
+                    val waitForDownbeatMs = (beatMs - offsetInBeat) % beatMs
+                    if (waitForDownbeatMs in 20L..(beatMs - 20L)) {
+                        delay(waitForDownbeatMs)
+                    }
+                }
+
                 val outgoingStartVolume = outgoingPlayer.volume.coerceIn(0f, 1f)
                 incomingPlayer.volume = 0f
+                val mixStyle = mixConfig.mixStyle
+
+                // Prime initial DJ channel-strip state before Deck B launches
                 if (mixConfig.bassSwapEnabled) {
-                    outgoingFilter?.setBassGainDb(0f)
-                    incomingFilter?.setBassGainDb(-18f)
+                    when (mixStyle) {
+                        com.theveloper.pixelplay.data.ai.dj.DjMixStyle.MASHUP_BLEND -> {
+                            outgoingFilter?.setMixerState(lowDb = 0f, midDb = 0f, highDb = 0f)
+                            incomingFilter?.setMixerState(lowDb = -22f, midDb = -9f, highDb = -2f, colorFilter = -0.35f)
+                        }
+                        com.theveloper.pixelplay.data.ai.dj.DjMixStyle.FILTER_ECHO_OUT -> {
+                            outgoingFilter?.setMixerState(lowDb = 0f, midDb = 0f, highDb = 0f)
+                            incomingFilter?.setMixerState(lowDb = -14f, midDb = -3f, highDb = 0f)
+                        }
+                        com.theveloper.pixelplay.data.ai.dj.DjMixStyle.BASS_SWAP -> {
+                            outgoingFilter?.setMixerState(lowDb = 0f, midDb = 0f, highDb = 0f)
+                            incomingFilter?.setMixerState(lowDb = -20f, midDb = -5f, highDb = 0f)
+                        }
+                        com.theveloper.pixelplay.data.ai.dj.DjMixStyle.DROP_CUT -> {
+                            outgoingFilter?.setMixerState(lowDb = 0f, midDb = 0f, highDb = 0f)
+                            incomingFilter?.setMixerState(lowDb = -6f, midDb = 0f, highDb = 0f)
+                        }
+                        com.theveloper.pixelplay.data.ai.dj.DjMixStyle.SMOOTH_FADE -> {
+                            outgoingFilter?.resetFlat()
+                            incomingFilter?.resetFlat()
+                        }
+                    }
                 }
 
                 if (!outgoingPlayer.isPlaying && outgoingPlayer.playbackState == Player.STATE_READY) {
@@ -1615,26 +1651,135 @@ class DualPlayerEngine @Inject constructor(
                 incomingPlayer.pauseAtEndOfMediaItems = false
                 onTransitionDisplayPlayerListeners.forEach { it(incomingPlayer) }
 
-                val duration = mixConfig.transitionDurationMs.toLong().coerceAtLeast(1_500L)
+                val duration = mixConfig.transitionDurationMs.toLong().coerceAtLeast(1_800L)
                 val stepMs = 32L
                 val startedAtMs = SystemClock.elapsedRealtime()
 
                 while (true) {
                     val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtMost(duration)
                     val progress = (elapsed.toFloat() / duration).coerceIn(0f, 1f)
-
-                    // Equal-power DJ blend curve (smoother mashup overlap in the middle)
-                    val volIn = kotlin.math.sin(progress * kotlin.math.PI / 2.0).toFloat()
-                    val volOut = kotlin.math.cos(progress * kotlin.math.PI / 2.0).toFloat()
                     val incomingTarget = incomingTrackReplayGainVolume ?: 1f
-                    incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
-                    outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
 
-                    // Mid-transition DJ Bass Swap (40%..65% window)
-                    if (mixConfig.bassSwapEnabled) {
-                        val swapT = ((progress - 0.40f) / 0.25f).coerceIn(0f, 1f)
-                        outgoingFilter?.setBassGainDb(-18f * swapT)
-                        incomingFilter?.setBassGainDb(-18f * (1f - swapT))
+                    if (!mixConfig.bassSwapEnabled || mixStyle == com.theveloper.pixelplay.data.ai.dj.DjMixStyle.SMOOTH_FADE) {
+                        val volIn = kotlin.math.sin(progress * kotlin.math.PI / 2.0).toFloat()
+                        val volOut = kotlin.math.cos(progress * kotlin.math.PI / 2.0).toFloat()
+                        incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
+                        outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
+                    } else {
+                        when (mixStyle) {
+                            com.theveloper.pixelplay.data.ai.dj.DjMixStyle.MASHUP_BLEND -> {
+                                // Long live Vocal-over-Beat Mashup:
+                                //  0..28%: Deck B brings rhythm/LPF opens; Deck A stays full
+                                // 28..42%: Clean Bass Swap (Deck A drops bass to -24dB, Deck B takes full bass, Deck B carves -8dB vocal pocket!)
+                                // 42..76%: REAL MASHUP ZONE — Deck A vocals ride over Deck B's bassline & groove
+                                // 76..100%: Deck A sweeps out via resonant HPF + BPM Echo Out while Deck B's mids open to 0dB
+                                val volIn = (progress / 0.30f).coerceIn(0f, 1f)
+                                val volOut = if (progress < 0.72f) 1f else (1f - (progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                                incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
+                                outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
+
+                                val bassSwapT = ((progress - 0.28f) / 0.14f).coerceIn(0f, 1f)
+                                val exitSweepT = ((progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
+                                val lpfOpenT = (progress / 0.32f).coerceIn(0f, 1f)
+
+                                outgoingFilter?.setMixerState(
+                                    lowDb = -24f * bassSwapT,
+                                    midDb = -2f * exitSweepT,
+                                    highDb = -3f * bassSwapT,
+                                    colorFilter = 0.72f * exitSweepT,
+                                    echoWet = 0.56f * exitSweepT,
+                                    echoDelayMs = dottedEighthEchoMs,
+                                    echoFeedback = 0.52f
+                                )
+                                incomingFilter?.setMixerState(
+                                    lowDb = -22f * (1f - bassSwapT),
+                                    midDb = -8f * (1f - exitSweepT),
+                                    highDb = -2f * (1f - lpfOpenT),
+                                    colorFilter = -0.35f * (1f - lpfOpenT)
+                                )
+                            }
+
+                            com.theveloper.pixelplay.data.ai.dj.DjMixStyle.FILTER_ECHO_OUT -> {
+                                // Pioneer Color FX HPF Sweep + Dotted-Eighth Echo Out on Deck A while Deck B punches in
+                                val volIn = ((progress - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                                val volOut = (1f - ((progress - 0.28f) / 0.72f).coerceIn(0f, 1f))
+                                incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
+                                outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
+
+                                val sweepT = ((progress - 0.10f) / 0.85f).coerceIn(0f, 1f)
+                                val bassInT = ((progress - 0.22f) / 0.22f).coerceIn(0f, 1f)
+                                outgoingFilter?.setMixerState(
+                                    lowDb = -22f * sweepT,
+                                    midDb = -6f * sweepT,
+                                    highDb = 0f,
+                                    colorFilter = 0.88f * sweepT,
+                                    echoWet = (0.62f * sweepT).coerceAtMost(0.62f),
+                                    echoDelayMs = dottedEighthEchoMs,
+                                    echoFeedback = 0.55f
+                                )
+                                incomingFilter?.setMixerState(
+                                    lowDb = -14f * (1f - bassInT),
+                                    midDb = -3f * (1f - bassInT),
+                                    highDb = 0f
+                                )
+                            }
+
+                            com.theveloper.pixelplay.data.ai.dj.DjMixStyle.BASS_SWAP -> {
+                                // Classic 3-Band Club DJ Mix (Hi-hats in -> Mid crossfade -> Clean Bass Swap)
+                                val volIn = kotlin.math.sin(progress * kotlin.math.PI / 2.0).toFloat()
+                                val volOut = kotlin.math.cos(progress * kotlin.math.PI / 2.0).toFloat()
+                                incomingPlayer.volume = (volIn * incomingTarget).coerceIn(0f, 1f)
+                                outgoingPlayer.volume = (volOut * outgoingStartVolume).coerceIn(0f, 1f)
+
+                                val swapT = ((progress - 0.40f) / 0.22f).coerceIn(0f, 1f)
+                                val midCrossT = ((progress - 0.25f) / 0.50f).coerceIn(0f, 1f)
+                                outgoingFilter?.setMixerState(
+                                    lowDb = -22f * swapT,
+                                    midDb = -9f * midCrossT,
+                                    highDb = -4f * swapT
+                                )
+                                incomingFilter?.setMixerState(
+                                    lowDb = -20f * (1f - swapT),
+                                    midDb = -7f * (1f - midCrossT),
+                                    highDb = 0f
+                                )
+                            }
+
+                            com.theveloper.pixelplay.data.ai.dj.DjMixStyle.DROP_CUT -> {
+                                // High-energy Party Drop Cut: 45% tension HPF + Echo buildup, then full-bass slam!
+                                if (progress < 0.45f) {
+                                    val buildT = (progress / 0.45f).coerceIn(0f, 1f)
+                                    outgoingPlayer.volume = outgoingStartVolume
+                                    incomingPlayer.volume = (0.28f * buildT * incomingTarget).coerceIn(0f, 1f)
+                                    outgoingFilter?.setMixerState(
+                                        lowDb = -18f * buildT,
+                                        colorFilter = 0.82f * buildT,
+                                        echoWet = 0.52f * buildT,
+                                        echoDelayMs = dottedEighthEchoMs,
+                                        echoFeedback = 0.54f
+                                    )
+                                    incomingFilter?.setMixerState(lowDb = -16f, colorFilter = -0.25f * (1f - buildT))
+                                } else {
+                                    val tailT = ((progress - 0.45f) / 0.55f).coerceIn(0f, 1f)
+                                    incomingPlayer.volume = incomingTarget.coerceIn(0f, 1f)
+                                    outgoingPlayer.volume = ((1f - tailT) * 0.45f * outgoingStartVolume).coerceIn(0f, 1f)
+                                    outgoingFilter?.setMixerState(
+                                        lowDb = -24f,
+                                        midDb = -10f,
+                                        colorFilter = 0.90f,
+                                        echoWet = 0.65f * (1f - tailT * 0.4f),
+                                        echoDelayMs = dottedEighthEchoMs,
+                                        echoFeedback = 0.58f
+                                    )
+                                    incomingFilter?.resetFlat()
+                                }
+                            }
+
+                            com.theveloper.pixelplay.data.ai.dj.DjMixStyle.SMOOTH_FADE -> {
+                                outgoingFilter?.resetFlat()
+                                incomingFilter?.resetFlat()
+                            }
+                        }
                     }
 
                     if (elapsed >= duration) break
