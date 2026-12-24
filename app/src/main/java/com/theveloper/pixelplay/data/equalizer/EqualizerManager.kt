@@ -73,6 +73,46 @@ class EqualizerManager @Inject constructor() {
 
     private val _loudnessEnhancerStrength = MutableStateFlow(0)
     val loudnessEnhancerStrength: StateFlow<Int> = _loudnessEnhancerStrength.asStateFlow()
+
+    // 10-band float software DSP state (Media3 DspEqualizerAudioProcessor)
+    private val _preampDb = MutableStateFlow(0f)
+    val preampDb: StateFlow<Float> = _preampDb.asStateFlow()
+
+    private val _limiterEnabled = MutableStateFlow(true)
+    val limiterEnabled: StateFlow<Boolean> = _limiterEnabled.asStateFlow()
+
+    private val _bitPerfectBypass = MutableStateFlow(false)
+    val bitPerfectBypass: StateFlow<Boolean> = _bitPerfectBypass.asStateFlow()
+
+    private val _dspConfig = MutableStateFlow(com.theveloper.pixelplay.data.service.player.DspEqConfig())
+    val dspConfig: StateFlow<com.theveloper.pixelplay.data.service.player.DspEqConfig> = _dspConfig.asStateFlow()
+
+    private fun publishDspConfig() {
+        _dspConfig.value = com.theveloper.pixelplay.data.service.player.DspEqConfig(
+            enabled = _isEnabled.value,
+            bandGainsDb = FloatArray(NUM_BANDS) { idx ->
+                _bandLevels.value.getOrElse(idx) { 0 }.toFloat()
+            },
+            preampDb = _preampDb.value,
+            limiterEnabled = _limiterEnabled.value,
+            bitPerfectBypass = _bitPerfectBypass.value
+        )
+    }
+
+    fun setPreampDb(preampDb: Float) {
+        _preampDb.value = preampDb.coerceIn(-12f, 12f)
+        publishDspConfig()
+    }
+
+    fun setLimiterEnabled(enabled: Boolean) {
+        _limiterEnabled.value = enabled
+        publishDspConfig()
+    }
+
+    fun setBitPerfectBypass(bypass: Boolean) {
+        _bitPerfectBypass.value = bypass
+        publishDspConfig()
+    }
     
     // Actual millibel range from the device's equalizer
     private var minEqLevel: Short = -1500
@@ -374,19 +414,21 @@ class EqualizerManager @Inject constructor() {
      */
     fun setEnabled(enabled: Boolean) {
         _isEnabled.value = enabled
+        publishDspConfig()
         try {
-            equalizer?.enabled = enabled
-            Timber.tag(TAG).d("Equalizer enabled: $enabled")
+            // Keep legacy Android 5-band Equalizer disabled so our 10-band float DSP never double-EQs
+            equalizer?.enabled = false
+            Timber.tag(TAG).d("Software 10-band DSP Equalizer enabled: $enabled")
         } catch (e: Exception) {
-            Timber.tag(TAG).e(e, "Failed to set equalizer enabled state")
+            Timber.tag(TAG).e(e, "Failed to update legacy equalizer state")
         }
         releaseIfUnused()
     }
     
     /**
      * Sets the level for a specific band.
-     * @param bandIndex 0-4 for the 5 bands
-     * @param level -15 to +15 normalized level
+     * @param bandIndex 0-9 for the 10 bands
+     * @param level -15 to +15 dB
      */
     fun setBandLevel(bandIndex: Int, level: Int) {
         if (bandIndex !in 0 until NUM_BANDS) return
@@ -395,8 +437,7 @@ class EqualizerManager @Inject constructor() {
         val newLevels = _bandLevels.value.toMutableList()
         newLevels[bandIndex] = clampedLevel
         _bandLevels.value = newLevels
-        
-        applyBandLevel(bandIndex, clampedLevel)
+        publishDspConfig()
         
         // Switch to custom preset when manually adjusting
         _currentPresetName.value = "custom"
@@ -408,8 +449,8 @@ class EqualizerManager @Inject constructor() {
     fun applyPreset(preset: EqualizerPreset) {
         _currentPresetName.value = preset.name
         _bandLevels.value = preset.bandLevels
-        applyBandLevels(preset.bandLevels)
-        Timber.tag(TAG).d("Applied preset: ${preset.displayName}")
+        publishDspConfig()
+        Timber.tag(TAG).d("Applied preset to 10-band DSP: ${preset.displayName}")
     }
 
     /**

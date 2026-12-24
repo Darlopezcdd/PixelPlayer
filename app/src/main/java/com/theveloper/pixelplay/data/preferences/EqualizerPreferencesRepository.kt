@@ -4,9 +4,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.theveloper.pixelplay.data.equalizer.EqualizerPreset
+import kotlinx.serialization.Serializable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -37,7 +39,20 @@ class EqualizerPreferencesRepository @Inject constructor(
         val VIEW_MODE = stringPreferencesKey("equalizer_view_mode")
         val CUSTOM_PRESETS = stringPreferencesKey("custom_presets_json")
         val PINNED_PRESETS = stringPreferencesKey("pinned_presets_json")
+        val DSP_PREAMP_DB = floatPreferencesKey("dsp_preamp_db")
+        val DSP_LIMITER_ENABLED = booleanPreferencesKey("dsp_limiter_enabled")
+        val AUTO_EQ_BY_DEVICE_ENABLED = booleanPreferencesKey("auto_eq_by_device_enabled")
+        val USB_DAC_BIT_PERFECT_ENABLED = booleanPreferencesKey("usb_dac_bit_perfect_enabled")
+        val DEVICE_EQ_PROFILES = stringPreferencesKey("device_eq_profiles_json")
     }
+
+    @Serializable
+    data class DeviceEqProfile(
+        val presetName: String = "flat",
+        val bandLevels: List<Int> = List(10) { 0 },
+        val preampDb: Float = 0f,
+        val enabled: Boolean = false
+    )
 
     val equalizerViewModeFlow: Flow<EqualizerViewMode> = dataStore.data.map { preferences ->
         val modeString = preferences[Keys.VIEW_MODE]
@@ -271,6 +286,54 @@ class EqualizerPreferencesRepository @Inject constructor(
         current[index] = current[index].copy(bandLevels = bandLevels)
         dataStore.edit { preferences ->
             preferences[Keys.CUSTOM_PRESETS] = json.encodeToString(current)
+        }
+    }
+
+    // ─── Software 10-Band DSP, Auto-EQ by Device & USB DAC Bit-Perfect ─────────
+
+    val dspPreampDbFlow: Flow<Float> = dataStore.data.map { preferences ->
+        (preferences[Keys.DSP_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f)
+    }
+
+    val dspLimiterEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[Keys.DSP_LIMITER_ENABLED] ?: true
+    }
+
+    val autoEqByDeviceEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[Keys.AUTO_EQ_BY_DEVICE_ENABLED] ?: true
+    }
+
+    val usbDacBitPerfectEnabledFlow: Flow<Boolean> = dataStore.data.map { preferences ->
+        preferences[Keys.USB_DAC_BIT_PERFECT_ENABLED] ?: false
+    }
+
+    val deviceEqProfilesFlow: Flow<Map<String, DeviceEqProfile>> = dataStore.data.map { preferences ->
+        val raw = preferences[Keys.DEVICE_EQ_PROFILES] ?: return@map emptyMap()
+        runCatching { json.decodeFromString<Map<String, DeviceEqProfile>>(raw) }.getOrDefault(emptyMap())
+    }
+
+    suspend fun setDspPreampDb(preampDb: Float) {
+        dataStore.edit { it[Keys.DSP_PREAMP_DB] = preampDb.coerceIn(-12f, 12f) }
+    }
+
+    suspend fun setDspLimiterEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.DSP_LIMITER_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoEqByDeviceEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_EQ_BY_DEVICE_ENABLED] = enabled }
+    }
+
+    suspend fun setUsbDacBitPerfectEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.USB_DAC_BIT_PERFECT_ENABLED] = enabled }
+    }
+
+    suspend fun saveDeviceEqProfile(deviceKey: String, profile: DeviceEqProfile) {
+        if (deviceKey.isBlank()) return
+        val current = deviceEqProfilesFlow.first().toMutableMap()
+        current[deviceKey] = profile
+        dataStore.edit { preferences ->
+            preferences[Keys.DEVICE_EQ_PROFILES] = json.encodeToString(current)
         }
     }
 }

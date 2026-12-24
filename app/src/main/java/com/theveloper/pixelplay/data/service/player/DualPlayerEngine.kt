@@ -221,7 +221,10 @@ class DualPlayerEngine @Inject constructor(
     private val jellyfinStreamProxy: com.theveloper.pixelplay.data.jellyfin.JellyfinStreamProxy,
     private val gdriveStreamProxy: com.theveloper.pixelplay.data.gdrive.GDriveStreamProxy,
     private val telegramCacheManager: com.theveloper.pixelplay.data.telegram.TelegramCacheManager,
-    private val connectivityStateHolder: com.theveloper.pixelplay.presentation.viewmodel.ConnectivityStateHolder
+    private val connectivityStateHolder: com.theveloper.pixelplay.presentation.viewmodel.ConnectivityStateHolder,
+    private val equalizerManager: com.theveloper.pixelplay.data.equalizer.EqualizerManager,
+    private val autoEqProfileManager: com.theveloper.pixelplay.data.equalizer.AutoEqProfileManager,
+    private val equalizerPreferencesRepository: com.theveloper.pixelplay.data.preferences.EqualizerPreferencesRepository
 ) {
     private companion object {
         private const val AUDIO_OFFLOAD_STALL_FALLBACK_MS = 4_000L
@@ -247,6 +250,69 @@ class DualPlayerEngine @Inject constructor(
     )
 
     private var scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val dspScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val dspProcessors = java.util.concurrent.CopyOnWriteArrayList<DspEqualizerAudioProcessor>()
+    private var duckVolumeJob: Job? = null
+    private var microFadeJob: Job? = null
+    @Volatile
+    private var isDuckedForFocus: Boolean = false
+    @Volatile
+    private var preDuckVolume: Float = 1f
+
+    init {
+        dspScope.launch {
+            equalizerManager.dspConfig.collect { cfg ->
+                dspProcessors.forEach { it.updateConfig(cfg) }
+            }
+        }
+        dspScope.launch {
+            kotlinx.coroutines.flow.combine(
+                autoEqProfileManager.activeRoute,
+                equalizerPreferencesRepository.usbDacBitPerfectEnabledFlow,
+                equalizerPreferencesRepository.autoEqByDeviceEnabledFlow,
+                equalizerPreferencesRepository.deviceEqProfilesFlow
+            ) { route, usbBitPerfect, autoEqEnabled, profiles ->
+                listOf(route, usbBitPerfect, autoEqEnabled, profiles)
+            }.collect { tuple ->
+                val route = tuple[0] as com.theveloper.pixelplay.data.equalizer.AudioOutputRoute
+                val usbBitPerfect = tuple[1] as Boolean
+                val autoEqEnabled = tuple[2] as Boolean
+                @Suppress("UNCHECKED_CAST")
+                val profiles = tuple[3] as Map<String, com.theveloper.pixelplay.data.preferences.EqualizerPreferencesRepository.DeviceEqProfile>
+
+                equalizerManager.setBitPerfectBypass(usbBitPerfect && route.isUsbDac)
+
+                if (autoEqEnabled) {
+                    val saved = profiles[route.profileKey]
+                    if (saved != null) {
+                        equalizerManager.setEnabled(saved.enabled)
+                        equalizerManager.setPreampDb(saved.preampDb)
+                        saved.bandLevels.forEachIndexed { idx, level ->
+                            equalizerManager.setBandLevel(idx, level)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun animateMasterVolume(targetVolume: Float, durationMs: Long, isDuckAnim: Boolean = false) {
+        val jobRef = if (isDuckAnim) duckVolumeJob else microFadeJob
+        jobRef?.cancel()
+        val launched = scope.launch {
+            val startVol = runCatching { playerA.volume }.getOrDefault(targetVolume)
+            val steps = (durationMs / 16L).toInt().coerceIn(4, 30)
+            val stepDelay = durationMs / steps
+            for (i in 1..steps) {
+                val frac = i.toFloat() / steps.toFloat()
+                val nextVol = (startVol + (targetVolume - startVol) * frac).coerceIn(0f, 1f)
+                runCatching { playerA.volume = nextVol }
+                delay(stepDelay)
+            }
+            runCatching { playerA.volume = targetVolume.coerceIn(0f, 1f) }
+        }
+        if (isDuckAnim) duckVolumeJob = launched else microFadeJob = launched
+    }
     var hiFiModeEnabled: Boolean = false
         private set
     private var audioOffloadEnabled = !shouldDisableAudioOffloadByDefault()
@@ -370,8 +436,22 @@ class DualPlayerEngine @Inject constructor(
                 playerA.playWhenReady = false
                 auxiliaryPlayer?.playWhenReady = false
             }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                Timber.tag("TransitionDebug").d("AudioFocus LOSS_TRANSIENT_CAN_DUCK. Smooth ducking.")
+                if (!transitionRunning && !isDuckedForFocus) {
+                    isDuckedForFocus = true
+                    preDuckVolume = runCatching { playerA.volume }.getOrDefault(1f).coerceAtLeast(0.3f)
+                    animateMasterVolume(targetVolume = (preDuckVolume * 0.25f).coerceIn(0.08f, 0.35f), durationMs = 200L, isDuckAnim = true)
+                }
+            }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                Timber.tag("TransitionDebug").d("AudioFocus GAIN. Resuming if paused by loss.")
+                Timber.tag("TransitionDebug").d("AudioFocus GAIN. Resuming / restoring volume.")
+                if (isDuckedForFocus) {
+                    isDuckedForFocus = false
+                    if (!transitionRunning) {
+                        animateMasterVolume(targetVolume = preDuckVolume, durationMs = 400L, isDuckAnim = true)
+                    }
+                }
                 if (isFocusLossPause) {
                     isFocusLossPause = false
                     playerA.playWhenReady = true
@@ -388,6 +468,13 @@ class DualPlayerEngine @Inject constructor(
                 lastPlayWhenReadyAtMs = SystemClock.elapsedRealtime()
                 requestAudioFocus()
                 scheduleAudioOffloadFallbackIfNeeded(playerA)
+                if (!transitionRunning && !isDuckedForFocus &&
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+                ) {
+                    val targetVol = runCatching { playerA.volume }.getOrDefault(1f).takeIf { it > 0.05f } ?: 1f
+                    runCatching { playerA.volume = 0.02f }
+                    animateMasterVolume(targetVolume = targetVol, durationMs = 150L, isDuckAnim = false)
+                }
             } else {
                 cancelAudioOffloadFallback()
                 // Keep focus across user pauses so a quick resume doesn't have to re-acquire it.
@@ -1044,13 +1131,16 @@ class DualPlayerEngine @Inject constructor(
                 enableFloatOutput: Boolean,
                 enableAudioOutputPlaybackParams: Boolean
             ): AudioSink {
+                val dspProcessor = DspEqualizerAudioProcessor(equalizerManager.dspConfig.value)
+                dspProcessors.add(dspProcessor)
                 return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(hiFiModeEnabled)
+                    .setEnableFloatOutput(hiFiModeEnabled || equalizerManager.dspConfig.value.enabled)
                     .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                     .setAudioProcessorChain(
                         DefaultAudioSink.DefaultAudioProcessorChain(
                             HiResSampleRateCapAudioProcessor(),
-                            SurroundDownmixProcessor()
+                            SurroundDownmixProcessor(),
+                            dspProcessor
                         )
                     )
                     .build()
