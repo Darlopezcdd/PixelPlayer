@@ -3,7 +3,6 @@ package com.theveloper.pixelplay.data.service.linuxconnect
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import com.google.gson.JsonParser
 import com.theveloper.pixelplay.data.preferences.UserPreferencesRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
@@ -32,10 +31,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Silent 3-tier LAN discovery for pixelplay-connectd (port 47891):
- * 1) Direct /health probe to last-known host IP (~15ms)
- * 2) UDP broadcast probe on 47891 (~150ms)
- * 3) Parallel TCP /health sweep on local /24 Wi-Fi subnet (~1s, works even when routers drop broadcast/mDNS)
+ * Silent multi-host 3-tier LAN & Tailscale discovery for PixelPlay Connect receivers (port 47891):
+ * 1) Direct /health probes to all saved/manual hosts (works over Tailscale & cross-subnet)
+ * 2) Multi-reply UDP broadcast probe on 47891
+ * 3) Parallel TCP /health sweep on local /24 Wi-Fi subnet (finds all receivers even when routers drop broadcast/mDNS)
  *
  * Uses zero NsdManager calls so Android never shows a system "Choose device" dialog.
  */
@@ -48,9 +47,10 @@ class LinuxConnectDiscovery @Inject constructor(
         private const val TAG = "LinuxConnectDiscovery"
         const val DISCOVERY_PORT = 47891
         private const val PROBE_PAYLOAD = "pixelplay_discover"
-        private const val PROBE_INTERVAL_MS = 15_000L
-        private const val UDP_TIMEOUT_MS = 600
+        private const val PROBE_INTERVAL_MS = 18_000L
+        private const val UDP_WINDOW_MS = 650L
         private const val HTTP_TIMEOUT_MS = 280
+        private const val SAVED_HOST_TIMEOUT_MS = 650
         private const val SUBNET_CONCURRENCY = 32
     }
 
@@ -58,18 +58,15 @@ class LinuxConnectDiscovery @Inject constructor(
     private var discoveryJob: Job? = null
 
     fun start(
-        onDeviceFound: (DiscoveredLinuxDevice) -> Unit,
-        onDeviceLost: (String) -> Unit
+        onDevicesUpdated: (List<DiscoveredLinuxDevice>) -> Unit
     ) {
         if (discoveryJob?.isActive == true) return
 
         discoveryJob = scope.launch {
             while (isActive) {
-                if (isWifiConnected()) {
-                    val found = discoverOnce()
-                    if (found != null) {
-                        onDeviceFound(found)
-                    }
+                if (hasActiveNetwork()) {
+                    val found = discoverAll()
+                    onDevicesUpdated(found)
                 }
                 delay(PROBE_INTERVAL_MS)
             }
@@ -81,28 +78,78 @@ class LinuxConnectDiscovery @Inject constructor(
         discoveryJob = null
     }
 
-    private suspend fun discoverOnce(): DiscoveredLinuxDevice? {
-        // Tier 1: Last-known host IP (instant reconnect)
+    suspend fun discoverAll(): List<DiscoveredLinuxDevice> = coroutineScope {
+        val merged = linkedMapOf<String, DiscoveredLinuxDevice>()
+
+        // Tier 1: Direct /health probes to all saved/manual hosts (LAN + Tailscale)
+        val savedHosts = runCatching {
+            userPreferencesRepository.linuxConnectSavedHostsFlow.firstOrNull().orEmpty()
+        }.getOrDefault(emptyList())
         val lastHost = runCatching {
             userPreferencesRepository.linuxConnectLastHostFlow.firstOrNull()
         }.getOrNull()
-        if (!lastHost.isNullOrBlank()) {
-            probeHttpHealth(lastHost, DISCOVERY_PORT, timeoutMs = 450)?.let { return it }
+
+        val directTargets = buildList {
+            savedHosts.forEach { add(it.host to it.port) }
+            if (!lastHost.isNullOrBlank() && savedHosts.none { it.host == lastHost }) {
+                add(lastHost to DISCOVERY_PORT)
+            }
         }
 
-        // Tier 2: UDP broadcast probe
-        probeUdpBroadcast()?.let { return it }
+        if (directTargets.isNotEmpty()) {
+            val savedResults = directTargets.map { (host, port) ->
+                async(Dispatchers.IO) {
+                    probeHost(host, port, timeoutMs = SAVED_HOST_TIMEOUT_MS)
+                }
+            }.awaitAll().filterNotNull()
+            savedResults.forEach { merged[it.hostId] = it }
+        }
 
-        // Tier 3: Fast parallel /24 subnet /health sweep (router-proof)
-        return probeLocalSubnet()
+        if (isWifiOrEthernetConnected()) {
+            // Tier 2: Multi-reply UDP broadcast probe
+            val udpResults = probeUdpBroadcastAll()
+            udpResults.forEach { merged[it.hostId] = it }
+
+            // Tier 3: Full parallel /24 subnet /health sweep (finds Fedora + AIO + any Wi-Fi speaker)
+            val alreadyCheckedIps = merged.values.mapTo(hashSetOf()) { it.host }
+            val subnetResults = probeLocalSubnetAll(skipHosts = alreadyCheckedIps)
+            subnetResults.forEach { merged[it.hostId] = it }
+        }
+
+        merged.values.toList()
     }
 
-    private fun probeUdpBroadcast(): DiscoveredLinuxDevice? {
-        var socket: DatagramSocket? = null
+    fun probeHost(
+        host: String,
+        port: Int = DISCOVERY_PORT,
+        timeoutMs: Int = 1_500
+    ): DiscoveredLinuxDevice? {
+        val trimmed = host.trim()
+        if (trimmed.isBlank() || port <= 0) return null
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL("http://$trimmed:$port/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+            }
+            if (conn.responseCode != 200) return null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            LinuxConnectProtocol.parseDiscoveryPayload(body, fallbackHost = trimmed, defaultPort = port)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun probeUdpBroadcastAll(): List<DiscoveredLinuxDevice> {
+        val found = linkedMapOf<String, DiscoveredLinuxDevice>()
+        var socket: DatagramSocket? = null
+        try {
             socket = DatagramSocket().apply {
                 broadcast = true
-                soTimeout = UDP_TIMEOUT_MS
+                soTimeout = 250
             }
             val payload = PROBE_PAYLOAD.toByteArray(Charsets.UTF_8)
             for (addr in resolveBroadcastAddresses()) {
@@ -111,87 +158,48 @@ class LinuxConnectDiscovery @Inject constructor(
                 }
             }
             val buf = ByteArray(1024)
-            val packet = DatagramPacket(buf, buf.size)
-            socket.receive(packet)
-            val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
-            val hostAddr = packet.address?.hostAddress?.takeIf { it.isNotBlank() } ?: return null
-            parseDiscoveryReply(text, hostAddr)
-        } catch (_: SocketTimeoutException) {
-            null
+            val deadline = System.currentTimeMillis() + UDP_WINDOW_MS
+            while (System.currentTimeMillis() < deadline) {
+                val packet = DatagramPacket(buf, buf.size)
+                try {
+                    socket.receive(packet)
+                    val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                    val hostAddr = packet.address?.hostAddress?.takeIf { it.isNotBlank() } ?: continue
+                    val device = LinuxConnectProtocol.parseDiscoveryPayload(text, fallbackHost = hostAddr)
+                        ?: continue
+                    found[device.hostId] = device
+                } catch (_: SocketTimeoutException) {
+                    // keep listening until deadline expires
+                }
+            }
         } catch (err: Exception) {
             Timber.tag(TAG).d(err, "UDP probe failed")
-            null
         } finally {
             runCatching { socket?.close() }
         }
+        return found.values.toList()
     }
 
-    private suspend fun probeLocalSubnet(): DiscoveredLinuxDevice? = coroutineScope {
-        val localIp = resolveLocalIpv4() ?: return@coroutineScope null
+    private suspend fun probeLocalSubnetAll(skipHosts: Set<String>): List<DiscoveredLinuxDevice> = coroutineScope {
+        val localIp = resolveLocalIpv4() ?: return@coroutineScope emptyList()
         val parts = localIp.split(".")
-        if (parts.size != 4) return@coroutineScope null
+        if (parts.size != 4) return@coroutineScope emptyList()
         val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
         val ownLastOctet = parts[3].toIntOrNull() ?: -1
 
         val semaphore = Semaphore(SUBNET_CONCURRENCY)
-        val candidates = (1..254).filter { it != ownLastOctet }
-        var winner: DiscoveredLinuxDevice? = null
+        val candidates = (1..254)
+            .filter { it != ownLastOctet }
+            .map { "$prefix.$it" }
+            .filter { it !in skipHosts }
 
-        val jobs = candidates.map { octet ->
+        candidates.map { host ->
             async(Dispatchers.IO) {
-                if (winner != null) return@async null
                 semaphore.withPermit {
-                    if (winner != null) return@withPermit null
-                    val host = "$prefix.$octet"
-                    val device = probeHttpHealth(host, DISCOVERY_PORT, timeoutMs = HTTP_TIMEOUT_MS)
-                    if (device != null && winner == null) {
-                        winner = device
-                    }
-                    device
+                    probeHost(host, DISCOVERY_PORT, timeoutMs = HTTP_TIMEOUT_MS)
                 }
             }
-        }
-        jobs.awaitAll()
-        winner
-    }
-
-    private fun probeHttpHealth(host: String, port: Int, timeoutMs: Int): DiscoveredLinuxDevice? {
-        var conn: HttpURLConnection? = null
-        return try {
-            conn = (URL("http://$host:$port/health").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-            }
-            if (conn.responseCode != 200) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            parseDiscoveryReply(body, host)
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn?.disconnect()
-        }
-    }
-
-    internal fun parseDiscoveryReply(raw: String, fallbackHost: String): DiscoveredLinuxDevice? {
-        return runCatching {
-            val obj = JsonParser.parseString(raw).asJsonObject
-            val isPixelPlay = obj.get("service")?.asString == "pixelplay" ||
-                (obj.get("ok")?.asBoolean == true && obj.get("v")?.asInt == 1)
-            if (!isPixelPlay) return null
-            val port = obj.get("port")?.asInt ?: DISCOVERY_PORT
-            if (port <= 0) return null
-            val hostId = obj.get("id")?.asString?.takeIf { it.isNotBlank() } ?: "$fallbackHost:$port"
-            val hostName = obj.get("name")?.asString?.takeIf { it.isNotBlank() } ?: "Fedora"
-            val os = obj.get("os")?.asString?.takeIf { it.isNotBlank() } ?: "fedora"
-            DiscoveredLinuxDevice(
-                hostId = hostId,
-                hostName = hostName,
-                host = fallbackHost,
-                port = port,
-                os = os
-            )
-        }.getOrNull()
+        }.awaitAll().filterNotNull()
     }
 
     private fun resolveLocalIpv4(): String? {
@@ -231,12 +239,23 @@ class LinuxConnectDiscovery @Inject constructor(
         return result.toList()
     }
 
-    private fun isWifiConnected(): Boolean {
+    private fun isWifiOrEthernetConnected(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             ?: return false
         val active = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(active) ?: return false
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    private fun hasActiveNetwork(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 }

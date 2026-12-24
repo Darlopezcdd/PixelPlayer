@@ -1536,22 +1536,25 @@ class PlayerViewModel @Inject constructor(
             userPreferencesRepository.migrateTabOrder()
         }
 
-        // PixelPlayer Linux Connect (music-only LAN handoff + live UI sync)
+        // PixelPlayer Connect (music-only LAN/Tailscale handoff + live UI sync)
         viewModelScope.launch {
-            var wasLinuxConnected = false
+            var connectedHostId: String? = null
             linuxConnectSessionManager.state.collect { state ->
                 if (state is com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState.Connected) {
-                    if (!wasLinuxConnected) {
+                    val hostChanged = connectedHostId != state.device.hostId
+                    if (hostChanged) {
                         val song = stablePlayerState.value.currentSong
-                        val posMs = currentPlaybackPosition.value
+                        val posMs = linuxConnectSessionManager.consumePendingHandoffPositionMs()
+                            ?: currentPlaybackPosition.value
                         if (stablePlayerState.value.isPlaying) {
                             playbackDispatchStateHolder.playPause()
                         }
                         if (song != null) {
                             linuxConnectSessionManager.sendTrack(song, posMs, autoPlay = true)
                         }
+                        connectedHostId = state.device.hostId
                     } else {
-                        // Sync live Fedora playback state and position into PixelPlayer UI
+                        // Sync live remote playback state and position into PixelPlayer UI
                         playbackStateHolder.updateStablePlayerState { current ->
                             val updatedDuration = if (state.durationMs > 0L) state.durationMs else current.totalDuration
                             if (current.isPlaying == state.isPlaying && current.totalDuration == updatedDuration) {
@@ -1565,12 +1568,11 @@ class PlayerViewModel @Inject constructor(
                         }
                         playbackStateHolder.setCurrentPosition(state.positionMs)
                     }
-                    wasLinuxConnected = true
                 } else {
-                    if (wasLinuxConnected) {
+                    if (connectedHostId != null) {
                         playbackStateHolder.updateStablePlayerState { it.copy(isPlaying = false) }
                     }
-                    wasLinuxConnected = false
+                    connectedHostId = null
                 }
             }
         }

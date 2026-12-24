@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.Speaker
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -138,7 +139,7 @@ fun LinuxConnectOverlay(
                         modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Computer,
+                            imageVector = if (detected.device.isSpeaker) Icons.Rounded.Speaker else Icons.Rounded.Computer,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
@@ -154,7 +155,7 @@ fun LinuxConnectOverlay(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Reproducir música en tu PC",
+                                text = "Reproducir música por Wi-Fi",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1
@@ -285,7 +286,7 @@ fun LinuxConnectOverlay(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Computer,
+                        imageVector = if (connected.device.isSpeaker) Icons.Rounded.Speaker else Icons.Rounded.Computer,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -296,7 +297,7 @@ fun LinuxConnectOverlay(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Solo la música de PixelPlayer suena en tu PC",
+                            text = "Solo la música de PixelPlayer suena aquí",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

@@ -8,8 +8,35 @@ data class DiscoveredLinuxDevice(
     val hostName: String,
     val host: String,
     val port: Int,
-    val os: String = "fedora"
-)
+    val os: String = "linux",
+    val role: String = "desktop", // "desktop" | "speaker"
+    val isOnline: Boolean = true
+) {
+    val isSpeaker: Boolean
+        get() = role.equals("speaker", ignoreCase = true) ||
+            os.contains("speaker", ignoreCase = true) ||
+            os.contains("aio", ignoreCase = true)
+}
+
+@Immutable
+data class SavedLinuxHost(
+    val hostId: String,
+    val hostName: String,
+    val host: String,
+    val port: Int = 47891,
+    val os: String = "linux",
+    val role: String = "desktop"
+) {
+    fun toDiscovered(isOnline: Boolean = false): DiscoveredLinuxDevice = DiscoveredLinuxDevice(
+        hostId = hostId,
+        hostName = hostName,
+        host = host,
+        port = port,
+        os = os,
+        role = role,
+        isOnline = isOnline
+    )
+}
 
 sealed interface LinuxConnectState {
     data object Idle : LinuxConnectState

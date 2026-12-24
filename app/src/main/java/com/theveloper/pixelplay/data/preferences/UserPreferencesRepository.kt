@@ -136,6 +136,7 @@ class UserPreferencesRepository @Inject constructor(
         val LINUX_CONNECT_PAIRED_TOKENS = stringPreferencesKey("linux_connect_paired_tokens")
         val LINUX_CONNECT_DEVICE_ID = stringPreferencesKey("linux_connect_device_id")
         val LINUX_CONNECT_LAST_HOST = stringPreferencesKey("linux_connect_last_host")
+        val LINUX_CONNECT_SAVED_HOSTS = stringPreferencesKey("linux_connect_saved_hosts")
         val HIDE_LOCAL_MEDIA = booleanPreferencesKey("hide_local_media")
         val TELEGRAM_TOPIC_DISPLAY_MODE = stringPreferencesKey("telegram_topic_display_mode")
         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
@@ -1443,6 +1444,80 @@ suspend fun markDirectoryRulesVersionApplied(version: Int) {
     suspend fun saveLinuxConnectLastHost(host: String) {
         dataStore.edit { preferences ->
             preferences[PreferencesKeys.LINUX_CONNECT_LAST_HOST] = host
+        }
+    }
+
+    val linuxConnectSavedHostsFlow: Flow<List<com.theveloper.pixelplay.data.service.linuxconnect.SavedLinuxHost>> =
+        dataStore.data.map { preferences ->
+            val raw = preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS]
+            if (raw.isNullOrBlank()) {
+                emptyList()
+            } else {
+                runCatching {
+                    val arr = org.json.JSONArray(raw)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val hostId = obj.optString("hostId", "")
+                            val host = obj.optString("host", "")
+                            if (hostId.isBlank() || host.isBlank()) continue
+                            add(
+                                com.theveloper.pixelplay.data.service.linuxconnect.SavedLinuxHost(
+                                    hostId = hostId,
+                                    hostName = obj.optString("hostName", host),
+                                    host = host,
+                                    port = obj.optInt("port", 47891),
+                                    os = obj.optString("os", "linux"),
+                                    role = obj.optString("role", "desktop")
+                                )
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }
+        }
+
+    suspend fun upsertLinuxConnectSavedHost(
+        saved: com.theveloper.pixelplay.data.service.linuxconnect.SavedLinuxHost
+    ) {
+        dataStore.edit { preferences ->
+            val current = runCatching {
+                val raw = preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS]
+                if (raw.isNullOrBlank()) mutableListOf() else {
+                    val arr = org.json.JSONArray(raw)
+                    MutableList(arr.length()) { idx -> arr.optJSONObject(idx) }.filterNotNull().toMutableList()
+                }
+            }.getOrElse { mutableListOf() }
+
+            current.removeAll { it.optString("hostId") == saved.hostId || (it.optString("host") == saved.host && it.optInt("port", 47891) == saved.port) }
+            current.add(
+                org.json.JSONObject().apply {
+                    put("hostId", saved.hostId)
+                    put("hostName", saved.hostName)
+                    put("host", saved.host)
+                    put("port", saved.port)
+                    put("os", saved.os)
+                    put("role", saved.role)
+                }
+            )
+            val out = org.json.JSONArray()
+            current.forEach { out.put(it) }
+            preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS] = out.toString()
+        }
+    }
+
+    suspend fun removeLinuxConnectSavedHost(hostId: String) {
+        dataStore.edit { preferences ->
+            val raw = preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS] ?: return@edit
+            val arr = runCatching { org.json.JSONArray(raw) }.getOrNull() ?: return@edit
+            val out = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("hostId") != hostId) {
+                    out.put(obj)
+                }
+            }
+            preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS] = out.toString()
         }
     }
 

@@ -75,4 +75,29 @@ class LinuxConnectProtocolTest {
         assertNull(LinuxConnectProtocol.parseServerMessage("{}"))
         assertNull(LinuxConnectProtocol.parseServerMessage("""{"type":"unknown_msg"}"""))
     }
+
+    @Test
+    fun `serializeUnpair produces valid unpair message`() {
+        val json = LinuxConnectProtocol.serializeUnpair()
+        assertTrue(json.contains("\"type\":\"unpair\""))
+    }
+
+    @Test
+    fun `parseDiscoveryPayload distinguishes Wi-Fi speaker and desktop receivers`() {
+        val speaker = LinuxConnectProtocol.parseDiscoveryPayload(
+            raw = """{"ok":true,"service":"pixelplay","v":1,"id":"aio-1","name":"AIO-Bocinas","port":47891,"os":"linux-speaker","role":"speaker"}""",
+            fallbackHost = "192.168.1.200"
+        )
+        assertEquals("aio-1", speaker?.hostId)
+        assertEquals("AIO-Bocinas", speaker?.hostName)
+        assertEquals("192.168.1.200", speaker?.host)
+        assertEquals(true, speaker?.isSpeaker)
+
+        val desktop = LinuxConnectProtocol.parseDiscoveryPayload(
+            raw = """{"ok":true,"service":"pixelplay","v":1,"id":"fed-1","name":"Fedora","port":47891,"os":"fedora","role":"desktop"}""",
+            fallbackHost = "192.168.100.18"
+        )
+        assertEquals("fed-1", desktop?.hostId)
+        assertEquals(false, desktop?.isSpeaker)
+    }
 }

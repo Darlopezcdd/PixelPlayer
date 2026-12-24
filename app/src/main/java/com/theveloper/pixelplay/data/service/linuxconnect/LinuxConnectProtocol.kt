@@ -72,6 +72,47 @@ object LinuxConnectProtocol {
         return gson.toJson(obj)
     }
 
+    fun serializeUnpair(): String = serializeSimpleCommand("unpair")
+
+    fun parseDiscoveryPayload(
+        raw: String,
+        fallbackHost: String,
+        defaultPort: Int = 47891
+    ): DiscoveredLinuxDevice? {
+        return runCatching {
+            val element = JsonParser.parseString(raw)
+            if (!element.isJsonObject) return null
+            val obj = element.asJsonObject
+            val isPixelPlay = obj.get("service")?.takeIf { !it.isJsonNull }?.asString == "pixelplay" ||
+                (obj.get("ok")?.takeIf { !it.isJsonNull }?.asBoolean == true &&
+                    obj.get("v")?.takeIf { !it.isJsonNull }?.asInt == PROTOCOL_VERSION)
+            if (!isPixelPlay) return null
+            val port = obj.get("port")?.takeIf { !it.isJsonNull }?.asInt ?: defaultPort
+            if (port <= 0) return null
+            val hostId = obj.get("id")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                ?: "$fallbackHost:$port"
+            val hostName = obj.get("name")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                ?: "PixelPlay Receiver"
+            val os = obj.get("os")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                ?: "linux"
+            val role = obj.get("role")?.takeIf { !it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+                ?: if (os.contains("speaker", ignoreCase = true) || os.contains("aio", ignoreCase = true)) {
+                    "speaker"
+                } else {
+                    "desktop"
+                }
+            DiscoveredLinuxDevice(
+                hostId = hostId,
+                hostName = hostName,
+                host = fallbackHost,
+                port = port,
+                os = os,
+                role = role,
+                isOnline = true
+            )
+        }.getOrNull()
+    }
+
     fun serializeSeek(positionMs: Long): String {
         val obj = JsonObject().apply {
             addProperty("type", "seek")

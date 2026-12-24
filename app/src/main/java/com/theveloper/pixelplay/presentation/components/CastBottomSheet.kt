@@ -180,6 +180,10 @@ fun CastBottomSheet(
     val isCastConnecting by playerViewModel.isCastConnecting.collectAsStateWithLifecycle()
     val trackVolume by playerViewModel.trackVolume.collectAsStateWithLifecycle()
     val isPlaying = playerViewModel.stablePlayerState.collectAsStateWithLifecycle().value.isPlaying
+    val linuxConnectDevices by playerViewModel.linuxConnectSessionManager.availableDevices.collectAsStateWithLifecycle()
+    val linuxConnectPairedIds by playerViewModel.linuxConnectSessionManager.pairedHostIds.collectAsStateWithLifecycle()
+    val linuxConnectState by playerViewModel.linuxConnectState.collectAsStateWithLifecycle()
+    val isLinuxConnectRefreshing by playerViewModel.linuxConnectSessionManager.isRefreshing.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     val requiredPermissions = remember {
@@ -413,8 +417,23 @@ fun CastBottomSheet(
                         onRefresh = {
                             playerViewModel.refreshCastRoutes()
                             playerViewModel.refreshLocalConnectionInfo(refreshBluetoothDevices = true)
+                            playerViewModel.linuxConnectSessionManager.refreshDevices()
                         },
-                        startWithControls = isRemoteSession
+                        startWithControls = isRemoteSession,
+                        pixelPlayConnectContent = {
+                            PixelPlayConnectSection(
+                                devices = linuxConnectDevices,
+                                pairedHostIds = linuxConnectPairedIds,
+                                connectState = linuxConnectState,
+                                isRefreshing = isLinuxConnectRefreshing,
+                                onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
+                                onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
+                                onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) },
+                                onUnpair = { playerViewModel.linuxConnectSessionManager.unpairHost(it) },
+                                onRefresh = { playerViewModel.linuxConnectSessionManager.refreshDevices() },
+                                onAddManualHost = { playerViewModel.linuxConnectSessionManager.addManualHost(it) }
+                            )
+                        }
                     )
                 }
             }
@@ -583,7 +602,8 @@ private fun CastSheetContent(
     onTurnOnWifi: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
     onRefresh: () -> Unit,
-    startWithControls: Boolean = true
+    startWithControls: Boolean = true,
+    pixelPlayConnectContent: (@Composable () -> Unit)? = null
 ) {
     val allConnectivityOff = !(state.wifiEnabled || state.wifiRadioOn) && !state.isBluetoothEnabled
     val configuration = LocalConfiguration.current
@@ -686,6 +706,7 @@ private fun CastSheetContent(
                         onOpenBluetoothSettings = onOpenBluetoothSettings,
                         onRefresh = onRefresh,
                         maxContentHeight = maxPagerHeight,
+                        pixelPlayConnectContent = pixelPlayConnectContent,
                     )
                 }
             }
@@ -834,6 +855,7 @@ private fun CastDevicesTabContent(
     onOpenBluetoothSettings: () -> Unit,
     onRefresh: () -> Unit,
     maxContentHeight: Dp,
+    pixelPlayConnectContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
 
@@ -845,6 +867,11 @@ private fun CastDevicesTabContent(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         contentPadding = PaddingValues(bottom = 20.dp)
     ) {
+        if (pixelPlayConnectContent != null) {
+            item(key = "pixelPlayConnectSection") {
+                pixelPlayConnectContent()
+            }
+        }
         if (!allConnectivityOff) {
             item(key = "deviceSectionHeader") {
                 DeviceSectionHeader(
