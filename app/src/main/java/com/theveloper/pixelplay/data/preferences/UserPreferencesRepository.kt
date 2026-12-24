@@ -137,6 +137,7 @@ class UserPreferencesRepository @Inject constructor(
         val LINUX_CONNECT_DEVICE_ID = stringPreferencesKey("linux_connect_device_id")
         val LINUX_CONNECT_LAST_HOST = stringPreferencesKey("linux_connect_last_host")
         val LINUX_CONNECT_SAVED_HOSTS = stringPreferencesKey("linux_connect_saved_hosts")
+        val CAR_MODE_AUTO_BLUETOOTH = booleanPreferencesKey("car_mode_auto_bluetooth")
         val HIDE_LOCAL_MEDIA = booleanPreferencesKey("hide_local_media")
         val TELEGRAM_TOPIC_DISPLAY_MODE = stringPreferencesKey("telegram_topic_display_mode")
         val FOLDERS_SOURCE = stringPreferencesKey("folders_source")
@@ -1518,6 +1519,17 @@ suspend fun markDirectoryRulesVersionApplied(version: Int) {
                 }
             }
             preferences[PreferencesKeys.LINUX_CONNECT_SAVED_HOSTS] = out.toString()
+        }
+    }
+
+    // ─── Car Mode (Auto on Bluetooth) ─────────────────────────────────────────
+
+    val carModeAutoBluetoothFlow: Flow<Boolean> = dataStore.data
+        .map { preferences -> preferences[PreferencesKeys.CAR_MODE_AUTO_BLUETOOTH] ?: false }
+
+    suspend fun setCarModeAutoBluetooth(enabled: Boolean) {
+        dataStore.edit { preferences ->
+            preferences[PreferencesKeys.CAR_MODE_AUTO_BLUETOOTH] = enabled
         }
     }
 

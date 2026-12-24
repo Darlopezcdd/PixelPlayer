@@ -339,6 +339,30 @@ class MainActivity : ComponentActivity() {
                                     })
                                 } else {
                                     val linuxConnectState by playerViewModel.linuxConnectState.collectAsStateWithLifecycle()
+                                    val isCarModeActive by playerViewModel.isCarModeActive.collectAsStateWithLifecycle()
+                                    val carModeAutoBt by playerViewModel.carModeAutoBluetooth.collectAsStateWithLifecycle()
+                                    val carPlayerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()
+                                    val carIsFavorite by playerViewModel.isCurrentSongFavorite.collectAsStateWithLifecycle()
+                                    val swipeQueueActions = remember(playerViewModel) {
+                                        com.theveloper.pixelplay.presentation.components.subcomps.SongSwipeQueueActions(
+                                            onPlayNext = { song ->
+                                                playerViewModel.addSongNextToQueue(song)
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    "Siguiente: ${song.title}",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            onAddToQueue = { song ->
+                                                playerViewModel.addSongToQueue(song)
+                                                android.widget.Toast.makeText(
+                                                    applicationContext,
+                                                    "Añadida a la cola: ${song.title}",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        )
+                                    }
                                     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                                     DisposableEffect(lifecycleOwner) {
                                         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -355,15 +379,33 @@ class MainActivity : ComponentActivity() {
                                             lifecycleOwner.lifecycle.removeObserver(observer)
                                         }
                                     }
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        MainAppContent(playerViewModel, mainViewModel)
-                                        LinuxConnectOverlay(
-                                            state = linuxConnectState,
-                                            onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
-                                            onDismissBanner = { playerViewModel.linuxConnectSessionManager.dismissBannerForSession() },
-                                            onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
-                                            onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) }
-                                        )
+                                    CompositionLocalProvider(
+                                        com.theveloper.pixelplay.presentation.components.subcomps.LocalSongSwipeQueueActions provides swipeQueueActions
+                                    ) {
+                                        Box(modifier = Modifier.fillMaxSize()) {
+                                            MainAppContent(playerViewModel, mainViewModel)
+                                            LinuxConnectOverlay(
+                                                state = linuxConnectState,
+                                                onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
+                                                onDismissBanner = { playerViewModel.linuxConnectSessionManager.dismissBannerForSession() },
+                                                onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
+                                                onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) }
+                                            )
+                                            if (isCarModeActive) {
+                                                com.theveloper.pixelplay.presentation.components.CarModeOverlay(
+                                                    song = carPlayerState.currentSong,
+                                                    isPlaying = carPlayerState.isPlaying,
+                                                    isFavorite = carIsFavorite,
+                                                    autoBluetoothEnabled = carModeAutoBt,
+                                                    onAutoBluetoothChange = { playerViewModel.setCarModeAutoBluetooth(it) },
+                                                    onPrevious = { playerViewModel.previousSong() },
+                                                    onPlayPause = { playerViewModel.playPause() },
+                                                    onNext = { playerViewModel.nextSong() },
+                                                    onToggleFavorite = { playerViewModel.toggleFavorite() },
+                                                    onExit = { playerViewModel.setCarModeActive(false) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

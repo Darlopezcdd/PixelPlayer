@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.widthIn
@@ -105,7 +106,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.runtime.derivedStateOf
@@ -137,6 +140,7 @@ import com.theveloper.pixelplay.utils.ValidatedLyricsImport
 import com.theveloper.pixelplay.utils.formatDuration
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import racra.compose.smooth_corner_rect_library.AbsoluteSmoothCornerShape
@@ -516,6 +520,12 @@ fun FullPlayerContent(
             onSongSelected = onAlbumSongSelected,
             onAlbumClick = { albumSong ->
                 playerViewModel.triggerAlbumNavigationFromPlayer(albumSong.albumId)
+            },
+            onRelativeSeek = { deltaMs ->
+                val current = currentPositionProvider()
+                val duration = totalDurationValue.coerceAtLeast(0L)
+                val target = (current + deltaMs).coerceIn(0L, if (duration > 0L) duration else Long.MAX_VALUE)
+                onSeek(target)
             },
             modifier = modifier
         )
@@ -1018,6 +1028,7 @@ private fun FullPlayerAlbumCoverSection(
     requestedScrollIndex: Int?,
     onSongSelected: (Song, Int) -> Unit,
     onAlbumClick: (Song) -> Unit,
+    onRelativeSeek: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val shouldDelay = loadingTweaks.delayAll || loadingTweaks.delayAlbumCarousel
@@ -1081,27 +1092,81 @@ private fun FullPlayerAlbumCoverSection(
                 }
             }
         ) {
-            AlbumCarouselSection(
-                currentSong = song,
-                queue = currentPlaybackQueue,
-                expansionFraction = 1f,
-                currentMediaItemIndex = currentMediaItemIndex,
-                requestedScrollIndex = requestedScrollIndex,
-                onSongSelected = { newSong, index ->
-                    if (newSong.id != song.id || index != currentMediaItemIndex) {
-                        onSongSelected(newSong, index)
-                    }
-                },
-                onAlbumClick = onAlbumClick,
-                carouselStyle = carouselStyle,
+            var doubleTapBadge by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(doubleTapBadge) {
+                if (doubleTapBadge != null) {
+                    delay(650L)
+                    doubleTapBadge = null
+                }
+            }
+
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .height(carouselHeight)
-                    .graphicsLayer {
-                        scaleX = albumArtScale
-                        scaleY = albumArtScale
+                    .pointerInput(song.id) {
+                        detectTapGestures(
+                            onDoubleTap = { offset ->
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                val ratio = offset.x / widthPx
+                                when {
+                                    ratio < 0.35f -> {
+                                        onRelativeSeek(-10_000L)
+                                        doubleTapBadge = "-10s"
+                                    }
+                                    ratio > 0.65f -> {
+                                        onRelativeSeek(10_000L)
+                                        doubleTapBadge = "+10s"
+                                    }
+                                }
+                            }
+                        )
+                    }
+            ) {
+                AlbumCarouselSection(
+                    currentSong = song,
+                    queue = currentPlaybackQueue,
+                    expansionFraction = 1f,
+                    currentMediaItemIndex = currentMediaItemIndex,
+                    requestedScrollIndex = requestedScrollIndex,
+                    onSongSelected = { newSong, index ->
+                        if (newSong.id != song.id || index != currentMediaItemIndex) {
+                            onSongSelected(newSong, index)
+                        }
                     },
-                albumArtQuality = albumArtQuality
-            )
+                    onAlbumClick = onAlbumClick,
+                    carouselStyle = carouselStyle,
+                    modifier = Modifier
+                        .height(carouselHeight)
+                        .graphicsLayer {
+                            scaleX = albumArtScale
+                            scaleY = albumArtScale
+                        },
+                    albumArtQuality = albumArtQuality
+                )
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = doubleTapBadge != null,
+                    enter = fadeIn() + scaleIn(initialScale = 0.85f),
+                    exit = fadeOut() + scaleOut(targetScale = 0.85f),
+                    modifier = Modifier.align(
+                        if (doubleTapBadge == "-10s") Alignment.CenterStart else Alignment.CenterEnd
+                    ).padding(horizontal = 28.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.72f)
+                    ) {
+                        Text(
+                            text = doubleTapBadge.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1475,22 +1540,74 @@ private fun SongMetadataDisplaySection(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         song?.let { currentSong ->
-            PlayerSongInfo(
-                title = currentSong.title,
-                artist = currentSong.displayArtist,
-                artistId = currentSong.artistId,
-                artists = currentSongArtists,
-                expansionFractionProvider = expansionFractionProvider,
-                textColor = textColor,
-                artistTextColor = artistTextColor,
-                gradientEdgeColor = gradientEdgeColor,
-                playerViewModel = playerViewModel,
-                onClickArtist = onClickArtist,
+            val qualityBadge = remember(currentSong.id, currentSong.mimeType, currentSong.sampleRate, currentSong.bitrate) {
+                com.theveloper.pixelplay.utils.AudioQualityFormatter.formatBadge(currentSong)
+            }
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .align(Alignment.CenterVertically),
-                isPlayingProvider = isPlayingProvider
-            )
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                PlayerSongInfo(
+                    title = currentSong.title,
+                    artist = currentSong.displayArtist,
+                    artistId = currentSong.artistId,
+                    artists = currentSongArtists,
+                    expansionFractionProvider = expansionFractionProvider,
+                    textColor = textColor,
+                    artistTextColor = artistTextColor,
+                    gradientEdgeColor = gradientEdgeColor,
+                    playerViewModel = playerViewModel,
+                    onClickArtist = onClickArtist,
+                    modifier = Modifier.fillMaxWidth(),
+                    isPlayingProvider = isPlayingProvider
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (qualityBadge != null) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = chipColor.copy(alpha = 0.72f)
+                        ) {
+                            Text(
+                                text = qualityBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = chipContentColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = chipColor.copy(alpha = 0.55f),
+                        modifier = Modifier.clickable {
+                            playerViewModel.setCarModeActive(true)
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DirectionsCar,
+                                contentDescription = "Modo Conducción",
+                                tint = chipContentColor,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "Auto",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = chipContentColor
+                            )
+                        }
+                    }
+                }
+            }
         }
         
         val stablePlayerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()

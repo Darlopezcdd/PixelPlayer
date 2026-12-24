@@ -21,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,11 +31,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,6 +63,14 @@ import androidx.compose.ui.res.stringResource
 import com.theveloper.pixelplay.R
 import com.theveloper.pixelplay.presentation.components.SmartImage
 import com.theveloper.pixelplay.presentation.utils.pressClickEffect
+
+@Immutable
+data class SongSwipeQueueActions(
+    val onPlayNext: (Song) -> Unit,
+    val onAddToQueue: (Song) -> Unit
+)
+
+val LocalSongSwipeQueueActions = compositionLocalOf<SongSwipeQueueActions?> { null }
 
 @Immutable
 private data class EnhancedSongAnimationTarget(
@@ -238,9 +254,12 @@ fun EnhancedSongListItem(
             }
         }
     } else {
-        // Actual Song Item Layout
+        // Actual Song Item Layout with optional Swipe-to-Queue gestures
+        val swipeActions = if (!isSelectionMode) LocalSongSwipeQueueActions.current else null
+        val haptic = LocalHapticFeedback.current
+        val songRowContent: @Composable (Modifier) -> Unit = { rowModifier ->
         Surface(
-            modifier = modifier
+            modifier = rowModifier
                 .fillMaxWidth()
                 .scale(selectionScale)
                 .clip(surfaceShape)
@@ -391,6 +410,98 @@ fun EnhancedSongListItem(
                     }
                 }
             }
+        }
+        }
+
+        if (swipeActions != null) {
+            val dismissState = rememberSwipeToDismissBoxState(
+                confirmValueChange = { value ->
+                    when (value) {
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            swipeActions.onPlayNext(song)
+                            false // Snap back smoothly without removing the row
+                        }
+                        SwipeToDismissBoxValue.EndToStart -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            swipeActions.onAddToQueue(song)
+                            false
+                        }
+                        SwipeToDismissBoxValue.Settled -> false
+                    }
+                },
+                positionalThreshold = { totalDistance -> totalDistance * 0.28f }
+            )
+            SwipeToDismissBox(
+                state = dismissState,
+                modifier = modifier.fillMaxWidth(),
+                enableDismissFromStartToEnd = true,
+                enableDismissFromEndToStart = true,
+                backgroundContent = {
+                    val direction = dismissState.dismissDirection
+                    val bgColor = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> colors.primaryContainer
+                        SwipeToDismissBoxValue.EndToStart -> colors.tertiaryContainer
+                        else -> Color.Transparent
+                    }
+                    val iconTint = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> colors.onPrimaryContainer
+                        SwipeToDismissBoxValue.EndToStart -> colors.onTertiaryContainer
+                        else -> Color.Transparent
+                    }
+                    val alignment = if (direction == SwipeToDismissBoxValue.EndToStart) {
+                        Alignment.CenterEnd
+                    } else {
+                        Alignment.CenterStart
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(surfaceShape)
+                            .background(bgColor)
+                            .padding(horizontal = 20.dp),
+                        contentAlignment = alignment
+                    ) {
+                        if (direction == SwipeToDismissBoxValue.StartToEnd) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    contentDescription = "Reproducir siguiente",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Siguiente",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = iconTint
+                                )
+                            }
+                        } else if (direction == SwipeToDismissBoxValue.EndToStart) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "A la cola",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = iconTint
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = "Añadir a la cola",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            ) {
+                songRowContent(Modifier)
+            }
+        } else {
+            songRowContent(modifier)
         }
     }
 }

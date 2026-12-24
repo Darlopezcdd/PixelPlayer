@@ -143,6 +143,12 @@ fun HomeScreen(
     val statsViewModel: StatsViewModel = hiltViewModel()
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val dailyMixSongs by playerViewModel.dailyMixSongs.collectAsStateWithLifecycle()
+    val allSongsForRecent by playerViewModel.allSongsFlow.collectAsStateWithLifecycle()
+    val recentlyAddedSongs = remember(allSongsForRecent) {
+        allSongsForRecent
+            .sortedByDescending { it.dateAdded }
+            .take(12)
+    }
     val curatedYourMixSongs by playerViewModel.yourMixSongs.collectAsStateWithLifecycle()
     val homeMixPreviewSongs by playerViewModel.homeMixPreviewSongs.collectAsStateWithLifecycle()
     val playbackHistory by playerViewModel.playbackHistory.collectAsStateWithLifecycle()
@@ -448,6 +454,25 @@ fun HomeScreen(
                                 }
                             },
                             playerViewModel = playerViewModel
+                        )
+                    }
+                }
+
+                if (recentlyAddedSongs.isNotEmpty()) {
+                    item(
+                        key = "recently_added_section",
+                        contentType = "recently_added_section"
+                    ) {
+                        com.theveloper.pixelplay.presentation.components.RecentlyAddedSection(
+                            songs = recentlyAddedSongs,
+                            currentSongId = currentSong?.id,
+                            onSongClick = { song ->
+                                playerViewModel.playSongs(
+                                    songsToPlay = recentlyAddedSongs,
+                                    startSong = song,
+                                    queueName = "Recién añadidos"
+                                )
+                            }
                         )
                     }
                 }
