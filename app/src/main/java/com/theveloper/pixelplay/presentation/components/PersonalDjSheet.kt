@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.size.Size
+import com.theveloper.pixelplay.data.ai.dj.DjMixIntensity
 import com.theveloper.pixelplay.data.ai.dj.DjMood
 import com.theveloper.pixelplay.data.ai.dj.DjSessionState
 
@@ -196,9 +198,11 @@ fun PersonalDjSheet(
     djState: DjSessionState,
     onStartMood: (DjMood) -> Unit,
     onMixNow: () -> Unit,
+    onRefreshSet: () -> Unit,
     onStopDj: () -> Unit,
     onVoiceToggle: (Boolean) -> Unit,
     onBeatmatchToggle: (Boolean) -> Unit,
+    onMixIntensityChange: (DjMixIntensity) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -349,15 +353,24 @@ fun PersonalDjSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val currentBpm = djState.currentItem?.estimatedBpm?.toInt() ?: 120
+                                val bpmTag = if (djState.currentItem?.isAudioAnalyzed == true) "$currentBpm BPM · Real" else "$currentBpm BPM"
                                 Text(
-                                    text = if (djState.isMixingNow) "⚡ Mezclando Deck A → Deck B…"
-                                    else "🎧 Deck A · ${djState.currentItem?.estimatedBpm?.toInt() ?: 120} BPM",
+                                    text = if (djState.isMixingNow) {
+                                        "⚡ ${djState.activeMixStyle?.label ?: "Mezclando"}…"
+                                    } else {
+                                        "🎧 Deck A · $bpmTag"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = if (djState.poweredByGemini) "Gemini AI" else "Motor Local",
+                                    text = buildString {
+                                        append("∞ Tanda #${djState.waveNumber}")
+                                        append(" · ")
+                                        append(if (djState.poweredByGemini) "Gemini" else "Local")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -373,33 +386,78 @@ fun PersonalDjSheet(
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
                                     onClick = onMixNow,
                                     enabled = !djState.isMixingNow && djState.nextItem != null,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Shuffle,
                                         contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (djState.isMixingNow) "Mezclando…" else "Mezclar ya")
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(if (djState.isMixingNow) "Mezclando…" else "Mezclar ya", maxLines = 1)
+                                }
+                                FilledTonalButton(
+                                    onClick = onRefreshSet,
+                                    enabled = !djState.isMixingNow,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = "Nuevo set",
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Nuevo", maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = onStopDj,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Stop,
                                         contentDescription = "Detener DJ",
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Parar")
                                 }
+                            }
+                        }
+                    }
+
+                    // Mix Intensity Selector (Club Pro / Mashups Pro / Suave)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        DjMixIntensity.entries.forEach { intensity ->
+                            val selected = djState.mixIntensity == intensity
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.secondary else Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onMixIntensityChange(intensity) }
+                            ) {
+                                Text(
+                                    text = intensity.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -454,7 +512,11 @@ fun PersonalDjSheet(
 
                     // Upcoming Setlist
                     Text(
-                        text = "Próximas mezclas (${djState.setlist.size} temas locales)",
+                        text = if (djState.isRefillingWave) {
+                            "∞ Preparando siguiente tanda fresca…"
+                        } else {
+                            "Próximas mezclas (${djState.setlist.size} temas · DJ Infinito)"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

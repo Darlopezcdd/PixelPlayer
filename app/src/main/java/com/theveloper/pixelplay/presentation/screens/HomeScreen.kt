@@ -593,9 +593,11 @@ fun HomeScreen(
             djState = personalDjState,
             onStartMood = { mood -> playerViewModel.startPersonalDj(mood) },
             onMixNow = { playerViewModel.personalDjManager.mixNow() },
+            onRefreshSet = { playerViewModel.personalDjManager.refreshSet() },
             onStopDj = { playerViewModel.personalDjManager.stopDjSession() },
             onVoiceToggle = { playerViewModel.personalDjManager.setVoiceEnabled(it) },
             onBeatmatchToggle = { playerViewModel.personalDjManager.setBeatmatchEnabled(it) },
+            onMixIntensityChange = { playerViewModel.personalDjManager.setMixIntensity(it) },
             onDismiss = { showPersonalDjSheet = false }
         )
     }
