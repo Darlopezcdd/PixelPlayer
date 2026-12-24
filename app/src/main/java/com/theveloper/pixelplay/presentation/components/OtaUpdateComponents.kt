@@ -27,6 +27,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -43,11 +46,17 @@ import kotlinx.coroutines.launch
 @Composable
 fun OtaUpdateCard(
     currentVersion: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onManageBetaProgram: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val updateState by AppUpdateManager.updateState.collectAsStateWithLifecycle()
+    val isBetaEnrolled by AppUpdateManager.betaProgramEnabled.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        AppUpdateManager.isBetaProgramEnabled(context)
+    }
 
     Card(
         modifier = modifier,
@@ -76,12 +85,34 @@ fun OtaUpdateCard(
                     modifier = Modifier.size(28.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Actualizaciones OTA (Darlopc Mod)",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Actualizaciones OTA (Darlopc Mod)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (isBetaEnrolled) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier.clickable(enabled = onManageBetaProgram != null) {
+                                    onManageBetaProgram?.invoke()
+                                }
+                            ) {
+                                Text(
+                                    text = "BETA",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = "Versión instalada: v$currentVersion • GitHub: ${AppUpdateManager.GITHUB_OWNER}/${AppUpdateManager.GITHUB_REPO}",
                         style = MaterialTheme.typography.bodySmall,
@@ -158,8 +189,9 @@ fun OtaUpdateCard(
                 }
 
                 is AppUpdateState.UpdateAvailable -> {
+                    val labelPrefix = if (state.info.isPreRelease) "Nueva beta disponible" else "Nueva versión disponible"
                     Text(
-                        text = "Nueva versión disponible: ${state.info.releaseName} (${state.info.tagName})",
+                        text = "$labelPrefix: ${state.info.releaseName} (${state.info.tagName})",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
@@ -366,4 +398,61 @@ fun StartupOtaUpdateDialog() {
 
         else -> Unit
     }
+}
+
+@Composable
+fun BetaProgramDialog(
+    isEnrolled: Boolean,
+    onJoinAndCheck: () -> Unit,
+    onLeaveBeta: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = if (isEnrolled) "Programa de Betas activo" else "¿Unirte al Programa de Betas?",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = if (isEnrolled) {
+                    "Ya formas parte del canal Beta de PixelPlayer. Recibirás acceso anticipado a las últimas versiones beta por OTA.\n\nSi prefieres volver al canal estable normal, puedes salir en cualquier momento."
+                } else {
+                    "Recibirás acceso anticipado a las últimas betas directamente por OTA antes del lanzamiento estable.\n\nAl aceptar se buscará de inmediato la última beta disponible."
+                },
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            if (isEnrolled) {
+                Button(onClick = onDismiss) {
+                    Text("Seguir en Betas")
+                }
+            } else {
+                Button(onClick = onJoinAndCheck) {
+                    Text("Unirme y actualizar")
+                }
+            }
+        },
+        dismissButton = {
+            if (isEnrolled) {
+                TextButton(onClick = onLeaveBeta) {
+                    Text("Salir de betas")
+                }
+            } else {
+                TextButton(onClick = onDismiss) {
+                    Text("Ahora no")
+                }
+            }
+        }
+    )
 }

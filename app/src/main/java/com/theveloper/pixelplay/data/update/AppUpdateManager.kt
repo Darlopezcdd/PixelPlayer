@@ -31,7 +31,8 @@ data class ReleaseUpdateInfo(
     val apkFileName: String,
     val apkSizeBytes: Long,
     val expectedSha256: String? = null,
-    val publishedAt: String = ""
+    val publishedAt: String = "",
+    val isPreRelease: Boolean = false
 )
 
 sealed interface AppUpdateState {
@@ -53,6 +54,7 @@ object AppUpdateManager {
     private const val PREFS_NAME = "pixelplay_ota_updater"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_DISMISSED_TAG = "dismissed_tag"
+    private const val KEY_BETA_PROGRAM_ENABLED = "beta_program_enabled"
     private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L // 6 hours
 
     private val httpClient: OkHttpClient by lazy {
@@ -66,6 +68,30 @@ object AppUpdateManager {
 
     private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _betaProgramEnabled = MutableStateFlow(false)
+    val betaProgramEnabled: StateFlow<Boolean> = _betaProgramEnabled.asStateFlow()
+
+    fun isBetaProgramEnabled(context: Context): Boolean {
+        val enabled = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BETA_PROGRAM_ENABLED, false)
+        _betaProgramEnabled.value = enabled
+        return enabled
+    }
+
+    fun setBetaProgramEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BETA_PROGRAM_ENABLED, enabled)
+            .remove(KEY_DISMISSED_TAG)
+            .apply()
+        _betaProgramEnabled.value = enabled
+    }
+
+    suspend fun joinBetaProgramAndCheck(context: Context): AppUpdateState {
+        setBetaProgramEnabled(context, true)
+        return checkForUpdates(context, force = true)
+    }
 
     fun dismissUpdateDialog(context: Context, tagName: String) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -99,9 +125,11 @@ object AppUpdateManager {
 
         _updateState.value = AppUpdateState.Checking
 
+        val includeBetas = isBetaProgramEnabled(context)
+
         try {
             val request = Request.Builder()
-                .url("$RELEASES_API_URL?per_page=5")
+                .url("$RELEASES_API_URL?per_page=10")
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "PixelPlayer-Updater/$currentVersion")
                 .build()
@@ -125,7 +153,10 @@ object AppUpdateManager {
             var latestRelease: JSONObject? = null
             for (i in 0 until releasesArray.length()) {
                 val candidate = releasesArray.getJSONObject(i)
-                if (!candidate.optBoolean("draft", false)) {
+                val isDraft = candidate.optBoolean("draft", false)
+                val isPrerelease = candidate.optBoolean("prerelease", false)
+                val tagName = candidate.optString("tag_name", "").trim()
+                if (shouldIncludeRelease(isDraft, isPrerelease, tagName, includeBetas)) {
                     latestRelease = candidate
                     break
                 }
@@ -336,6 +367,7 @@ object AppUpdateManager {
         }
 
         val bestApk = candidates.maxByOrNull { it.score } ?: return null
+        val isPre = releaseJson.optBoolean("prerelease", false) || isBetaTag(tagName)
         return ReleaseUpdateInfo(
             tagName = tagName,
             releaseName = releaseName,
@@ -345,7 +377,45 @@ object AppUpdateManager {
             apkFileName = bestApk.name,
             apkSizeBytes = bestApk.sizeBytes,
             expectedSha256 = bestApk.digest,
-            publishedAt = publishedAt
+            publishedAt = publishedAt,
+            isPreRelease = isPre
+        )
+    }
+
+    internal fun isBetaTag(tag: String): Boolean {
+        val lower = tag.lowercase()
+        return lower.contains("beta") || lower.contains("alpha") || Regex("(^|[-_.])rc(\\d|$)").containsMatchIn(lower)
+    }
+
+    internal fun shouldIncludeRelease(
+        isDraft: Boolean,
+        isPrerelease: Boolean,
+        tagName: String,
+        includeBetas: Boolean
+    ): Boolean {
+        if (isDraft) return false
+        val isBeta = isPrerelease || isBetaTag(tagName)
+        return includeBetas || !isBeta
+    }
+
+    private data class ParsedVersion(
+        val baseNumbers: List<Int>,
+        val isPreRelease: Boolean,
+        val preNumbers: List<Int>
+    )
+
+    private fun parseVersion(raw: String): ParsedVersion {
+        val clean = raw.trim().removePrefix("v").removePrefix("V")
+        val preRegex = Regex("(?i)(?:[-_.\\s]|^)(alpha|beta|rc)(.*)")
+        val match = preRegex.find(clean)
+        val basePart = if (match != null) clean.substring(0, match.range.first) else clean
+        val prePart = match?.groupValues?.getOrNull(2).orEmpty()
+        val baseNums = Regex("\\d+").findAll(basePart).mapNotNull { it.value.toIntOrNull() }.toList()
+        val preNums = Regex("\\d+").findAll(prePart).mapNotNull { it.value.toIntOrNull() }.toList()
+        return ParsedVersion(
+            baseNumbers = baseNums,
+            isPreRelease = match != null,
+            preNumbers = preNums
         )
     }
 
@@ -356,22 +426,31 @@ object AppUpdateManager {
             return false
         }
 
-        val remoteNumbers = Regex("\\d+").findAll(cleanRemote).mapNotNull { it.value.toIntOrNull() }.toList()
-        val localNumbers = Regex("\\d+").findAll(cleanLocal).mapNotNull { it.value.toIntOrNull() }.toList()
+        val remote = parseVersion(cleanRemote)
+        val local = parseVersion(cleanLocal)
 
-        val maxLen = maxOf(remoteNumbers.size, localNumbers.size)
-        for (i in 0 until maxLen) {
-            val r = remoteNumbers.getOrElse(i) { 0 }
-            val l = localNumbers.getOrElse(i) { 0 }
+        val maxBase = maxOf(remote.baseNumbers.size, local.baseNumbers.size)
+        for (i in 0 until maxBase) {
+            val r = remote.baseNumbers.getOrElse(i) { 0 }
+            val l = local.baseNumbers.getOrElse(i) { 0 }
             if (r != l) {
                 return r > l
             }
         }
 
-        // If numeric prefix is equal (e.g. 0.7.5 vs 0.7.5-beta), stable > beta, or mod suffix > base
-        val remoteIsPre = cleanRemote.contains("alpha", true) || cleanRemote.contains("beta", true) || cleanRemote.contains("rc", true)
-        val localIsPre = cleanLocal.contains("alpha", true) || cleanLocal.contains("beta", true) || cleanLocal.contains("rc", true)
-        if (!remoteIsPre && localIsPre) return true
+        // Same numeric base (e.g. 1.4.0 vs 1.4.0-beta.2): stable > prerelease
+        if (!remote.isPreRelease && local.isPreRelease) return true
+        if (remote.isPreRelease && !local.isPreRelease) return false
+
+        // Both are prereleases of the same base: compare prerelease numbers (e.g. beta.2 > beta.1)
+        val maxPre = maxOf(remote.preNumbers.size, local.preNumbers.size)
+        for (i in 0 until maxPre) {
+            val r = remote.preNumbers.getOrElse(i) { 0 }
+            val l = local.preNumbers.getOrElse(i) { 0 }
+            if (r != l) {
+                return r > l
+            }
+        }
         return false
     }
 }

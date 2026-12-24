@@ -105,6 +105,9 @@ import com.theveloper.pixelplay.R
 import com.theveloper.pixelplay.data.github.GitHubContributorService
 import com.theveloper.pixelplay.presentation.components.CollapsibleCommonTopBar
 import com.theveloper.pixelplay.presentation.components.MiniPlayerHeight
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.theveloper.pixelplay.data.update.AppUpdateManager
+import com.theveloper.pixelplay.presentation.components.BetaProgramDialog
 import com.theveloper.pixelplay.presentation.components.OtaUpdateCard
 import com.theveloper.pixelplay.presentation.components.SmartImage
 import com.theveloper.pixelplay.presentation.navigation.Screen
@@ -345,6 +348,14 @@ fun AboutScreen(
             },
     ) {
         val currentTopBarHeightDp = with(density) { topBarHeight.value.toDp() }
+        var versionTapCount by remember { mutableStateOf(0) }
+        var showBetaProgramDialog by remember { mutableStateOf(false) }
+        val isBetaEnrolled by AppUpdateManager.betaProgramEnabled.collectAsStateWithLifecycle()
+
+        LaunchedEffect(Unit) {
+            AppUpdateManager.isBetaProgramEnabled(context)
+        }
+
         LazyColumn(
             state = lazyListState,
             contentPadding = PaddingValues(
@@ -363,6 +374,20 @@ fun AboutScreen(
                     onVersionLongPress = {
                         navController.navigateSafely(Screen.EasterEgg.route)
                     },
+                    onVersionTap = {
+                        versionTapCount += 1
+                        if (versionTapCount >= 5) {
+                            versionTapCount = 0
+                            showBetaProgramDialog = true
+                        } else if (versionTapCount >= 3 && !isBetaEnrolled) {
+                            val remaining = 5 - versionTapCount
+                            android.widget.Toast.makeText(
+                                context,
+                                "Faltan $remaining toques para el Programa de Betas",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
@@ -373,6 +398,7 @@ fun AboutScreen(
             item(key = "ota_update_card") {
                 OtaUpdateCard(
                     currentVersion = versionName,
+                    onManageBetaProgram = { showBetaProgramDialog = true },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
@@ -511,6 +537,26 @@ fun AboutScreen(
             expandedTitleStartPadding = 20.dp,
             collapsedTitleStartPadding = 68.dp
         )
+
+        if (showBetaProgramDialog) {
+            BetaProgramDialog(
+                isEnrolled = isBetaEnrolled,
+                onJoinAndCheck = {
+                    showBetaProgramDialog = false
+                    coroutineScope.launch {
+                        AppUpdateManager.joinBetaProgramAndCheck(context)
+                    }
+                },
+                onLeaveBeta = {
+                    showBetaProgramDialog = false
+                    AppUpdateManager.setBetaProgramEnabled(context, false)
+                    coroutineScope.launch {
+                        AppUpdateManager.checkForUpdates(context, force = true)
+                    }
+                },
+                onDismiss = { showBetaProgramDialog = false }
+            )
+        }
     }
 }
 
@@ -567,6 +613,7 @@ private fun OpenSourceLicensesCard(
 private fun AboutHeroCard(
     versionName: String,
     onVersionLongPress: () -> Unit,
+    onVersionTap: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val heroShape = AbsoluteSmoothCornerShape(30.dp, 60)
@@ -634,6 +681,9 @@ private fun AboutHeroCard(
                         .background(MaterialTheme.colorScheme.tertiaryContainer)
                         .pointerInput(Unit) {
                             detectTapGestures(
+                                onTap = {
+                                    onVersionTap()
+                                },
                                 onLongPress = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onVersionLongPress()

@@ -25,4 +25,20 @@ class AppUpdateManagerTest {
         assertTrue(AppUpdateManager.isRemoteVersionNewer("v0.7.5", "0.7.5-beta"))
         assertFalse(AppUpdateManager.isRemoteVersionNewer("v0.7.5-beta", "0.7.5"))
     }
+
+    @Test
+    fun `isRemoteVersionNewer handles beta progression and graduation to stable`() {
+        assertTrue(AppUpdateManager.isRemoteVersionNewer("v1.4.0-beta.1-JOSELITO-CTM", "1.3.2 - JOSELITO CTM"))
+        assertTrue(AppUpdateManager.isRemoteVersionNewer("v1.4.0-beta.2-JOSELITO-CTM", "1.4.0-beta.1 - JOSELITO CTM"))
+        assertTrue(AppUpdateManager.isRemoteVersionNewer("v1.4.0-JOSELITO-CTM", "1.4.0-beta.2 - JOSELITO CTM"))
+    }
+
+    @Test
+    fun `shouldIncludeRelease hides betas for normal users and includes them for beta program`() {
+        assertFalse(AppUpdateManager.shouldIncludeRelease(isDraft = true, isPrerelease = false, tagName = "v1.4.0", includeBetas = true))
+        assertFalse(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = true, tagName = "v1.4.0-beta.1", includeBetas = false))
+        assertFalse(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = false, tagName = "v1.4.0-beta.1", includeBetas = false))
+        assertTrue(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = false, tagName = "v1.4.0-JOSELITO-CTM", includeBetas = false))
+        assertTrue(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = true, tagName = "v1.4.0-beta.1", includeBetas = true))
+    }
 }
