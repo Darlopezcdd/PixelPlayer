@@ -218,11 +218,26 @@ class PlayerViewModel @Inject constructor(
     private val mediaControllerSyncStateHolder: MediaControllerSyncStateHolder,
     private val sessionToken: SessionToken,
     private val mediaControllerFactory: com.theveloper.pixelplay.data.media.MediaControllerFactory,
-    val linuxConnectSessionManager: com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectSessionManager
+    val linuxConnectSessionManager: com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectSessionManager,
+    val personalDjManager: com.theveloper.pixelplay.data.ai.dj.PersonalDjManager
 ) : ViewModel() {
 
     val linuxConnectState: StateFlow<com.theveloper.pixelplay.data.service.linuxconnect.LinuxConnectState> =
         linuxConnectSessionManager.state
+
+    val personalDjState: StateFlow<com.theveloper.pixelplay.data.ai.dj.DjSessionState> =
+        personalDjManager.state
+
+    fun startPersonalDj(mood: com.theveloper.pixelplay.data.ai.dj.DjMood) {
+        val localSnapshot = allSongsFlow.value
+        personalDjManager.startDjSession(
+            mood = mood,
+            allSongs = localSnapshot,
+            onPlaySetlist = { songs, startSong, queueName ->
+                playSongs(songsToPlay = songs, startSong = startSong, queueName = queueName)
+            }
+        )
+    }
 
     private val _isCarModeActive = MutableStateFlow(false)
     val isCarModeActive: StateFlow<Boolean> = _isCarModeActive.asStateFlow()

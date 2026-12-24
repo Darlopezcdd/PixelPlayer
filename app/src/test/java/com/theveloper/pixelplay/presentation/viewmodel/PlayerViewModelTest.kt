@@ -334,6 +334,11 @@ class PlayerViewModelTest {
                 )
                 every { remoteEvents } returns MutableSharedFlow()
                 every { isConnected } returns false
+            },
+            mockk<com.theveloper.pixelplay.data.ai.dj.PersonalDjManager>(relaxed = true).apply {
+                every { state } returns MutableStateFlow(
+                    com.theveloper.pixelplay.data.ai.dj.DjSessionState.Idle
+                )
             }
         )
     }

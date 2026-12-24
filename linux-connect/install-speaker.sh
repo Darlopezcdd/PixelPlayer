@@ -7,8 +7,8 @@ INSTALL_DIR="$HOME/.local/share/pixelplay-connect"
 CONFIG_DIR="$HOME/.config/pixelplay-connect"
 SYSTEMD_DIR="$HOME/.config/systemd/user"
 
-if ! command -v mpv >/dev/null 2>&1; then
-    echo "ERROR: 'mpv' is required. Install it first (e.g. sudo apt install -y mpv)." >&2
+if ! command -v mpv >/dev/null 2>&1 && ! command -v ffplay >/dev/null 2>&1; then
+    echo "ERROR: 'mpv' or 'ffplay' is required. Install one first (e.g. sudo apt install -y mpv)." >&2
     exit 1
 fi
 

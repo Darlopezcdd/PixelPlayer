@@ -143,6 +143,8 @@ fun HomeScreen(
     val statsViewModel: StatsViewModel = hiltViewModel()
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val dailyMixSongs by playerViewModel.dailyMixSongs.collectAsStateWithLifecycle()
+    val personalDjState by playerViewModel.personalDjState.collectAsStateWithLifecycle()
+    var showPersonalDjSheet by remember { mutableStateOf(false) }
     val allSongsForRecent by playerViewModel.allSongsFlow.collectAsStateWithLifecycle()
     val recentlyAddedSongs = remember(allSongsForRecent) {
         allSongsForRecent
@@ -458,6 +460,21 @@ fun HomeScreen(
                     }
                 }
 
+                // Personal AI DJ Card (Fiesta / Triste / Flow — local songs only)
+                item(
+                    key = "personal_ai_dj_card",
+                    contentType = "personal_ai_dj_card"
+                ) {
+                    com.theveloper.pixelplay.presentation.components.PersonalDjHomeCard(
+                        djState = personalDjState,
+                        onQuickStartMood = { mood ->
+                            playerViewModel.startPersonalDj(mood)
+                            showPersonalDjSheet = true
+                        },
+                        onOpenConsole = { showPersonalDjSheet = true }
+                    )
+                }
+
                 if (recentlyAddedSongs.isNotEmpty()) {
                     item(
                         key = "recently_added_section",
@@ -571,6 +588,18 @@ fun HomeScreen(
             BetaInfoBottomSheet()
         }
     }
+    if (showPersonalDjSheet) {
+        com.theveloper.pixelplay.presentation.components.PersonalDjSheet(
+            djState = personalDjState,
+            onStartMood = { mood -> playerViewModel.startPersonalDj(mood) },
+            onMixNow = { playerViewModel.personalDjManager.mixNow() },
+            onStopDj = { playerViewModel.personalDjManager.stopDjSession() },
+            onVoiceToggle = { playerViewModel.personalDjManager.setVoiceEnabled(it) },
+            onBeatmatchToggle = { playerViewModel.personalDjManager.setBeatmatchEnabled(it) },
+            onDismiss = { showPersonalDjSheet = false }
+        )
+    }
+
     if (showStreamingProviderSheet) {
         val isNeteaseLoggedIn by streamingLoginViewModel.isNeteaseLoggedIn.collectAsStateWithLifecycle()
         val isQqMusicLoggedIn by streamingLoginViewModel.isQqMusicLoggedIn.collectAsStateWithLifecycle()
