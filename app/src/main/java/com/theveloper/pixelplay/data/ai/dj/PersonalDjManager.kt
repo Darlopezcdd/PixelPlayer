@@ -54,6 +54,7 @@ class PersonalDjManager @Inject constructor(
     private var refillJob: Job? = null
 
     private var beatmatchEnabledPref: Boolean = true
+    private var clubFastPacingPref: Boolean = true
     private var mixIntensityPref: DjMixIntensity = DjMixIntensity.CLUB_PRO
     private var lastMixedFromIndex: Int = -1
 
@@ -121,6 +122,7 @@ class PersonalDjManager @Inject constructor(
                 poweredByGemini = result.poweredByGemini,
                 voiceEnabled = false,
                 beatmatchEnabled = beatmatchEnabledPref,
+                clubFastPacingEnabled = clubFastPacingPref,
                 mixIntensity = mixIntensityPref,
                 waveNumber = 1,
                 isRefillingWave = false
@@ -171,6 +173,12 @@ class PersonalDjManager @Inject constructor(
         beatmatchEnabledPref = enabled
         val cur = _state.value as? DjSessionState.Live ?: return
         _state.value = cur.copy(beatmatchEnabled = enabled)
+    }
+
+    fun setClubFastPacingEnabled(enabled: Boolean) {
+        clubFastPacingPref = enabled
+        val cur = _state.value as? DjSessionState.Live ?: return
+        _state.value = cur.copy(clubFastPacingEnabled = enabled)
     }
 
     fun setMixIntensity(intensity: DjMixIntensity) {
@@ -262,10 +270,12 @@ class PersonalDjManager @Inject constructor(
                     estimatedBpm = features.bpm,
                     beatPhaseMs = features.beatPhaseMs,
                     cueInMs = smartCueIn,
+                    peakDropMs = features.peakDropMs,
                     outroLeadMs = outroLead,
                     camelotKey = features.camelotKey,
                     loudnessDb = features.loudnessDb,
                     mixStyle = if (idx == currentLive.currentIndex) targetItem.mixStyle else style,
+                    stemPlan = if (idx == currentLive.currentIndex) targetItem.stemPlan else (targetItem.stemPlan ?: DjTrackAnalyzer.defaultStemPlanFor(style)),
                     transitionDurationMs = if (idx == currentLive.currentIndex) targetItem.transitionDurationMs else durationMs,
                     isAudioAnalyzed = true
                 )
@@ -365,7 +375,15 @@ class PersonalDjManager @Inject constructor(
                     currentItem.outroLeadMs
                 ).coerceAtMost((duration / 3L).coerceAtLeast(8_000L))
 
-                if (remainingMs in 1_000L..desiredLeadMs) {
+                // Club Fast Pacing (Set Club 90s): in Fiesta mode, fire the next festival mix
+                // right after ~95s of peak playback instead of waiting 3.5 minutes per song!
+                val playedInTrackMs = (position - currentItem.cueInMs).coerceAtLeast(0L)
+                val clubFastTrigger = live.clubFastPacingEnabled &&
+                    live.mood == DjMood.PARTY &&
+                    duration > 125_000L &&
+                    playedInTrackMs >= 92_000L
+
+                if (remainingMs in 1_000L..desiredLeadMs || clubFastTrigger) {
                     executeLiveDjMix(live, nextItem, manualTrigger = false)
                 }
             }
@@ -386,12 +404,21 @@ class PersonalDjManager @Inject constructor(
             dualPlayerEngine.setLiveFxPad(null)
         }
 
-        // On manual "Mezclar ya" in Fiesta/Flow, never drop into a silent 0:00 intro!
+        // Smart Drop Cue-In:
+        // - For FAKEOUT_DROP and ACAPELLA_DROP, cue directly onto the detected Peak Drop/Chorus!
+        // - On manual "Mezclar ya" in Fiesta/Flow, never drop into a silent 0:00 intro!
         val effectiveCueInMs = when {
             live.mood == DjMood.SAD -> nextItem.cueInMs
+            nextItem.mixStyle == DjMixStyle.FAKEOUT_DROP || nextItem.mixStyle == DjMixStyle.ACAPELLA_DROP -> {
+                val dropTarget = nextItem.peakDropMs.takeIf { it > 4_000L }
+                    ?: (nextItem.song.duration * 26L / 100L).coerceIn(14_000L, 48_000L)
+                // Back up slightly before the peak drop for the build-up bars so Drop lands on the Slam!
+                val preDropLeadMs = if (nextItem.mixStyle == DjMixStyle.FAKEOUT_DROP) 4_500L else 3_500L
+                (dropTarget - preDropLeadMs).coerceIn(4_000L, (nextItem.song.duration / 2L).coerceAtLeast(8_000L))
+            }
             nextItem.cueInMs >= 3_500L -> nextItem.cueInMs
             manualTrigger && nextItem.song.duration > 70_000L -> {
-                (nextItem.song.duration * 16L / 100L).coerceIn(10_000L, 26_000L)
+                (nextItem.song.duration * 18L / 100L).coerceIn(12_000L, 28_000L)
             }
             else -> nextItem.cueInMs
         }

@@ -273,7 +273,7 @@ class DjEngineTest {
         assertTrue(CamelotWheel.isHarmonicMatch("8A", "8B"))
         assertFalse(CamelotWheel.isHarmonicMatch("8A", "2A"))
 
-        // Harsh key clash must NEVER pick long MASHUP_BLEND — should switch to Filter+Echo or Drop Cut
+        // Harsh key clash must NEVER pick long MASHUP_BLEND — should switch to Fake-Out Drop, Loop Roll, or Filter+Echo
         val (clashStyle, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
             mood = DjMood.PARTY,
             intensity = DjMixIntensity.LONG_MASHUPS,
@@ -283,7 +283,11 @@ class DjEngineTest {
             outgoingKey = "8A",
             incomingKey = "2A"
         )
-        assertTrue(clashStyle == DjMixStyle.FILTER_ECHO_OUT || clashStyle == DjMixStyle.DROP_CUT)
+        assertTrue(
+            clashStyle == DjMixStyle.FAKEOUT_DROP ||
+                clashStyle == DjMixStyle.LOOP_PITCH_DROP ||
+                clashStyle == DjMixStyle.FILTER_ECHO_OUT
+        )
 
         // Synthesize A minor triad (A3=220Hz, C4=261.63Hz, E4=329.63Hz) -> should detect 8A
         val sr = 11_025
@@ -303,5 +307,40 @@ class DjEngineTest {
         // Loudness auto-gain sanity
         assertTrue(DjAudioAnalyzer.computeAutoGainLinear(-19.0f) > 1.1f)
         assertTrue(DjAudioAnalyzer.computeAutoGainLinear(-7.0f) < 0.85f)
+    }
+
+    @Test
+    fun `DjDeckFilterAudioProcessor Loop Roll, Riser synth, and Reverb Wash run cleanly without clipping`() {
+        val sampleRate = 48_000
+        val proc = DjDeckFilterAudioProcessor()
+        proc.configure(AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+
+        // Prime capture buffer with 160ms tone while flat
+        val primeFrames = 7_680
+        val primeBuf = ByteBuffer.allocateDirect(primeFrames * 2 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+        for (i in 0 until primeFrames) {
+            val s = (0.4 * sin(2.0 * PI * 440.0 * i / sampleRate)).toFloat()
+            primeBuf.putFloat(s); primeBuf.putFloat(s)
+        }
+        primeBuf.flip()
+        proc.queueInput(primeBuf)
+        proc.getOutput()
+
+        // Now engage Loop Roll 1/4 beat (120ms) + Riser + Reverb Wash while feeding silence -> must keep outputting looped energy + riser!
+        proc.setMixerState(loopRollMs = 120f, reverbWash = 0.45f, riserIntensity = 0.85f)
+        val silentIn = ByteBuffer.allocateDirect(4096 * 2 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+        repeat(4096 * 2) { silentIn.putFloat(0f) }
+        silentIn.flip()
+        proc.queueInput(silentIn)
+        val out = proc.getOutput().order(ByteOrder.nativeOrder())
+
+        var peak = 0f
+        while (out.hasRemaining()) {
+            val v = out.float
+            assertFalse(v.isNaN())
+            assertTrue(v in -1.01f..1.01f)
+            peak = maxOf(peak, abs(v))
+        }
+        assertTrue(peak > 0.12f, "Loop Roll + Riser should produce strong audible energy even on silent input (peak=$peak)")
     }
 }
