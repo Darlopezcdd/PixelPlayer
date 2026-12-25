@@ -4,6 +4,8 @@ import com.google.gson.JsonParser
 import com.theveloper.pixelplay.data.ai.AiHandler
 import com.theveloper.pixelplay.data.ai.AiSystemPromptType
 import com.theveloper.pixelplay.data.model.Song
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,6 +32,35 @@ class PersonalDjCurator @Inject constructor(
         private const val TAG = "PersonalDjCurator"
         private const val MAX_CATALOG_CANDIDATES = 65
         private const val TARGET_SET_SIZE = 16
+
+        /**
+         * Selects a rotated, non-repeating candidate slice without violating TimSort's
+         * comparison contract (all jittered scores are precomputed & finite before sorting).
+         */
+        internal fun selectRotatedCandidates(
+            pool: List<Song>,
+            profiled: Map<String, DjTrackProfile>,
+            mood: DjMood,
+            rng: Random,
+            maxCandidates: Int = MAX_CATALOG_CANDIDATES
+        ): List<Song> {
+            val scoredPool = pool
+                .map { song ->
+                    val prof = profiled[song.id] ?: DjTrackAnalyzer.profileSong(song)
+                    val rawScore = DjTrackAnalyzer.scoreForMood(prof, mood) + rng.nextFloat() * 0.25f
+                    val safeScore = if (rawScore.isFinite()) rawScore else 0f
+                    song to safeScore
+                }
+                .sortedByDescending { it.second }
+                .map { it.first }
+
+            val primaryLimit = (maxCandidates * 0.65f).toInt().coerceAtLeast(20)
+            val topMoodPicks = scoredPool.take(primaryLimit * 2).shuffled(rng).take(primaryLimit)
+            val topIds = topMoodPicks.mapTo(HashSet(topMoodPicks.size)) { it.id }
+            val discoveryPicks = scoredPool.filter { it.id !in topIds }.shuffled(rng)
+                .take((maxCandidates - topMoodPicks.size).coerceAtLeast(0))
+            return (topMoodPicks + discoveryPicks).take(maxCandidates)
+        }
     }
 
     suspend fun curateSetlist(
@@ -40,10 +71,10 @@ class PersonalDjCurator @Inject constructor(
         anchorBpm: Float? = null,
         intensity: DjMixIntensity = DjMixIntensity.CLUB_PRO,
         cachedFeatures: Map<String, DjAudioFeatures> = emptyMap()
-    ): CuratedDjSetResult {
+    ): CuratedDjSetResult = withContext(Dispatchers.Default) {
         val localSongs = allSongs.filter(DjTrackAnalyzer::isLocalSong)
         if (localSongs.isEmpty()) {
-            return CuratedDjSetResult(emptyList(), poweredByGemini = false)
+            return@withContext CuratedDjSetResult(emptyList(), poweredByGemini = false)
         }
 
         val freshSongs = localSongs.filter { it.id !in excludeSongIds }
@@ -54,18 +85,14 @@ class PersonalDjCurator @Inject constructor(
             { DjTrackAnalyzer.profileSong(it, cachedFeatures[it.id]) }
         )
 
-        // Rotated & diverse candidate slice so every session and wave feels genuinely new:
-        // 65% mood-strong shuffled picks + 35% discovery from the rest of the fresh library.
         val rng = Random(System.currentTimeMillis() xor waveNumber.toLong() xor mood.ordinal.toLong())
-        val scoredPool = pool.sortedByDescending { song ->
-            val prof = profiled[song.id]!!
-            DjTrackAnalyzer.scoreForMood(prof, mood) + rng.nextFloat() * 0.25f
-        }
-        val primaryLimit = (MAX_CATALOG_CANDIDATES * 0.65f).toInt().coerceAtLeast(20)
-        val topMoodPicks = scoredPool.take(primaryLimit * 2).shuffled(rng).take(primaryLimit)
-        val discoveryPicks = scoredPool.drop(primaryLimit).shuffled(rng)
-            .take(MAX_CATALOG_CANDIDATES - topMoodPicks.size)
-        val candidates = (topMoodPicks + discoveryPicks).distinctBy { it.id }.take(MAX_CATALOG_CANDIDATES)
+        val candidates = selectRotatedCandidates(
+            pool = pool,
+            profiled = profiled,
+            mood = mood,
+            rng = rng,
+            maxCandidates = MAX_CATALOG_CANDIDATES
+        )
 
         val catalogLines = candidates.joinToString("\n") { s ->
             val p = profiled[s.id]!!
@@ -131,11 +158,11 @@ class PersonalDjCurator @Inject constructor(
                 isContinuationWave = anchorBpm != null
             )
             if (parsed.size >= 2) {
-                return CuratedDjSetResult(items = parsed, poweredByGemini = true)
+                return@withContext CuratedDjSetResult(items = parsed, poweredByGemini = true)
             }
         }
 
-        return CuratedDjSetResult(
+        return@withContext CuratedDjSetResult(
             items = DjTrackAnalyzer.buildOfflineDjSetlist(
                 allSongs = localSongs,
                 mood = mood,

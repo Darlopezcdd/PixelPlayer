@@ -189,4 +189,26 @@ class DjEngineTest {
         assertEquals(10, wave2.size)
         assertTrue(wave2.none { it.song.id in wave1Ids }, "Wave 2 must not repeat Wave 1 songs when fresh songs exist")
     }
+
+    @Test
+    fun `PersonalDjCurator selectRotatedCandidates never violates TimSort contract on large libraries`() {
+        val bigLibrary = (1..600).map { i ->
+            makeSong(
+                id = i.toString(),
+                title = "Track $i",
+                genre = if (i % 3 == 0) "Reggaeton" else if (i % 3 == 1) "Balada" else "Pop"
+            )
+        }
+        val profiled = bigLibrary.associateBy({ it.id }, { DjTrackAnalyzer.profileSong(it) })
+        repeat(10) { seed ->
+            val selected = PersonalDjCurator.selectRotatedCandidates(
+                pool = bigLibrary,
+                profiled = profiled,
+                mood = DjMood.PARTY,
+                rng = Random(seed)
+            )
+            assertEquals(65, selected.size)
+            assertEquals(65, selected.map { it.id }.toSet().size)
+        }
+    }
 }
