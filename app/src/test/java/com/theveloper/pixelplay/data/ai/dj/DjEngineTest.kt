@@ -343,4 +343,52 @@ class DjEngineTest {
         }
         assertTrue(peak > 0.12f, "Loop Roll + Riser should produce strong audible energy even on silent input (peak=$peak)")
     }
+
+    @Test
+    fun `PersonalDjManager adapts transition duration and style cleanly when user seeks forward near track end`() {
+        // Plenty of time left -> preserves full Mashup
+        val full = PersonalDjManager.adaptTransitionToRemainingTime(
+            plannedStyle = DjMixStyle.MASHUP_BLEND,
+            plannedDurationMs = 15_000,
+            remainingMs = 45_000L,
+            manualTrigger = false
+        )
+        assertEquals(DjMixStyle.MASHUP_BLEND to 15_000, full)
+
+        // User scrubbed to 7s remaining -> switches long mashup to tighter Filter+Echo fitting remaining time
+        val midSeek = PersonalDjManager.adaptTransitionToRemainingTime(
+            plannedStyle = DjMixStyle.MASHUP_BLEND,
+            plannedDurationMs = 15_000,
+            remainingMs = 7_000L,
+            manualTrigger = false
+        )
+        assertTrue(midSeek != null && midSeek.first == DjMixStyle.FILTER_ECHO_OUT && midSeek.second <= 6_500)
+
+        // User scrubbed to 4s remaining -> compresses to crisp Fake-Out Drop fitting remaining time
+        val tightSeek = PersonalDjManager.adaptTransitionToRemainingTime(
+            plannedStyle = DjMixStyle.ACAPELLA_DROP,
+            plannedDurationMs = 15_500,
+            remainingMs = 4_000L,
+            manualTrigger = false
+        )
+        assertTrue(tightSeek != null && tightSeek.first == DjMixStyle.FAKEOUT_DROP && tightSeek.second in 2_200..3_500)
+
+        // User scrubbed to 1.2s remaining (auto) -> skips starting a hopeless mix so song finishes cleanly
+        val tooLate = PersonalDjManager.adaptTransitionToRemainingTime(
+            plannedStyle = DjMixStyle.MASHUP_BLEND,
+            plannedDurationMs = 15_000,
+            remainingMs = 1_200L,
+            manualTrigger = false
+        )
+        assertEquals(null, tooLate)
+
+        // Sad mode stays Smooth Fade even when compressed
+        val sadSeek = PersonalDjManager.adaptTransitionToRemainingTime(
+            plannedStyle = DjMixStyle.SMOOTH_FADE,
+            plannedDurationMs = 9_500,
+            remainingMs = 4_200L,
+            manualTrigger = false
+        )
+        assertTrue(sadSeek != null && sadSeek.first == DjMixStyle.SMOOTH_FADE && sadSeek.second <= 3_700)
+    }
 }

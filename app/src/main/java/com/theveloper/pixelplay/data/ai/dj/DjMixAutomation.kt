@@ -15,6 +15,116 @@ import kotlin.math.sin
 @UnstableApi
 object DjMixAutomation {
 
+    data class TransitionSession(
+        val mixStyle: DjMixStyle,
+        val clubDspEnabled: Boolean,
+        val targetSpeed: Float,
+        val outgoingEndSpeed: Float,
+        val beatMs: Long,
+        val dottedEighthEchoMs: Float,
+        val outgoingStartVolume: Float,
+        val incomingTarget: Float,
+        val durationMs: Long,
+        val startedAtMs: Long,
+        var stepCount: Int = 0
+    )
+
+    fun createSession(
+        mixConfig: DjMixConfig,
+        outgoingPlayer: ExoPlayer,
+        incomingReplayGain: Float?,
+        nowMs: Long
+    ): TransitionSession {
+        val targetSpeed = mixConfig.beatmatchSpeedRatio.coerceIn(0.93f, 1.07f)
+        val outgoingEndSpeed = (1.0f / targetSpeed).coerceIn(0.93f, 1.07f)
+        val bpm = mixConfig.outgoingBpm.coerceIn(70f, 175f)
+        val beatMs = (60_000f / bpm).toLong().coerceIn(320L, 860L)
+        val dottedEighthEchoMs = (beatMs * 0.75f).coerceIn(200f, 680f)
+        val outgoingStartVolume = (outgoingPlayer.volume * mixConfig.outgoingLoudnessGain).coerceIn(0.25f, 1f)
+        val incomingTarget = ((incomingReplayGain ?: 1f) * mixConfig.incomingLoudnessGain).coerceIn(0.55f, 1f)
+        val barLockedDurationMs = (mixConfig.mixStyle.defaultBars * beatMs * 4L).coerceIn(2_200L, 19_000L)
+        val requestedMs = mixConfig.transitionDurationMs.toLong().coerceIn(2_200L, 19_000L)
+        val duration = if (mixConfig.bassSwapEnabled && mixConfig.mixStyle != DjMixStyle.SMOOTH_FADE) {
+            minOf(barLockedDurationMs, requestedMs)
+        } else {
+            requestedMs
+        }
+        return TransitionSession(
+            mixStyle = mixConfig.mixStyle,
+            clubDspEnabled = mixConfig.bassSwapEnabled,
+            targetSpeed = targetSpeed,
+            outgoingEndSpeed = outgoingEndSpeed,
+            beatMs = beatMs,
+            dottedEighthEchoMs = dottedEighthEchoMs,
+            outgoingStartVolume = outgoingStartVolume,
+            incomingTarget = incomingTarget,
+            durationMs = duration,
+            startedAtMs = nowMs
+        )
+    }
+
+    fun computeDownbeatWaitMs(
+        mixConfig: DjMixConfig,
+        outgoingPlayer: ExoPlayer
+    ): Long {
+        if (!mixConfig.bassSwapEnabled || !outgoingPlayer.isPlaying) return 0L
+        val bpm = mixConfig.outgoingBpm.coerceIn(70f, 175f)
+        val beatMs = (60_000f / bpm).toLong().coerceIn(320L, 860L)
+        val curPos = outgoingPlayer.currentPosition.coerceAtLeast(0L)
+        val offsetInBeat = ((curPos - mixConfig.outgoingBeatPhaseMs) % beatMs + beatMs) % beatMs
+        val waitMs = (beatMs - offsetInBeat) % beatMs
+        return if (waitMs in 18L..(beatMs - 18L)) waitMs else 0L
+    }
+
+    /**
+     * Advances one 30ms animation frame of the DJ transition. Returns true when finished.
+     */
+    fun stepFrame(
+        session: TransitionSession,
+        nowMs: Long,
+        outgoingPlayer: ExoPlayer,
+        incomingPlayer: ExoPlayer,
+        outgoingFilter: DjDeckFilterAudioProcessor?,
+        incomingFilter: DjDeckFilterAudioProcessor?
+    ): Boolean {
+        val elapsed = (nowMs - session.startedAtMs).coerceIn(0L, session.durationMs)
+        val progress = (elapsed.toFloat() / session.durationMs.toFloat()).coerceIn(0f, 1f)
+
+        if (session.clubDspEnabled && kotlin.math.abs(session.targetSpeed - 1.0f) > 0.005f && session.stepCount % 6 == 0) {
+            val curInSpeed = session.targetSpeed + (1.0f - session.targetSpeed) * progress
+            val curOutSpeed = 1.0f + (session.outgoingEndSpeed - 1.0f) * progress
+            try {
+                incomingPlayer.playbackParameters = androidx.media3.common.PlaybackParameters(curInSpeed, 1.0f)
+                outgoingPlayer.playbackParameters = androidx.media3.common.PlaybackParameters(curOutSpeed, 1.0f)
+            } catch (_: Exception) {
+            }
+        }
+        session.stepCount++
+
+        applyFrame(
+            mixStyle = session.mixStyle,
+            clubDspEnabled = session.clubDspEnabled,
+            progress = progress,
+            outgoingStartVolume = session.outgoingStartVolume,
+            incomingTarget = session.incomingTarget,
+            beatMs = session.beatMs,
+            dottedEighthEchoMs = session.dottedEighthEchoMs,
+            outgoingPlayer = outgoingPlayer,
+            incomingPlayer = incomingPlayer,
+            outgoingFilter = outgoingFilter,
+            incomingFilter = incomingFilter
+        )
+        return elapsed >= session.durationMs
+    }
+
+    fun safeResetPlaybackSpeed(player: ExoPlayer?) {
+        if (player == null) return
+        try {
+            player.playbackParameters = androidx.media3.common.PlaybackParameters(1.0f, 1.0f)
+        } catch (_: Exception) {
+        }
+    }
+
     fun primeDecks(
         mixStyle: DjMixStyle,
         clubDspEnabled: Boolean,

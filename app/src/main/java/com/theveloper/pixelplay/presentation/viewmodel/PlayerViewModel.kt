@@ -230,11 +230,31 @@ class PlayerViewModel @Inject constructor(
 
     fun startPersonalDj(mood: com.theveloper.pixelplay.data.ai.dj.DjMood) {
         val localSnapshot = allSongsFlow.value
+        val activeSong = playbackStateHolder.stablePlayerState.value.currentSong
+        val controller = mediaController
+        val hasActiveQueueTrack = activeSong != null &&
+            controller != null &&
+            controller.mediaItemCount > 0 &&
+            controller.currentMediaItem?.mediaId == activeSong.id
+
         personalDjManager.startDjSession(
             mood = mood,
             allSongs = localSnapshot,
+            currentlyPlayingSong = if (hasActiveQueueTrack) activeSong else null,
+            forceFreshStart = false,
             onPlaySetlist = { songs, startSong, queueName ->
                 playSongs(songsToPlay = songs, startSong = startSong, queueName = queueName)
+            },
+            onReplaceUpcomingQueue = { upcomingSongs ->
+                val ctrl = mediaController
+                if (ctrl != null && ctrl.mediaItemCount > 0) {
+                    val curIdx = ctrl.currentMediaItemIndex.coerceIn(0, ctrl.mediaItemCount - 1)
+                    val items = upcomingSongs.map { com.theveloper.pixelplay.utils.MediaItemBuilder.build(it) }
+                    ctrl.replaceMediaItems(curIdx + 1, ctrl.mediaItemCount, items)
+                    if (!ctrl.isPlaying) {
+                        ctrl.play()
+                    }
+                }
             },
             onAppendSongs = { newSongs ->
                 val items = newSongs.map { com.theveloper.pixelplay.utils.MediaItemBuilder.build(it) }
