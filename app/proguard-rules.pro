@@ -207,6 +207,12 @@
     public void i(...);
 }
 
+# Keep Personal AI DJ engine & DSP classes safe from aggressive R8 coroutine register spilling
+-keep class com.theveloper.pixelplay.data.ai.dj.** { *; }
+-keepclassmembers class com.theveloper.pixelplay.data.service.player.DualPlayerEngine {
+    public void performDjMixTransition(...);
+}
+
 # Strip Android Log.v and Log.d calls as well
 -assumenosideeffects class android.util.Log {
     public static int v(...);
