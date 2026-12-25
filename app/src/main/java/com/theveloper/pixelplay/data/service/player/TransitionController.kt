@@ -134,6 +134,9 @@ class TransitionController @Inject constructor(
         transitionSchedulerJob?.cancel()
         engine.setPauseAtEndOfMediaItems(shouldPause = false)
 
+        // When Personal AI DJ is live, it owns Deck B and transitions completely — do not interfere.
+        if (engine.isDjSessionActive()) return
+
         transitionSchedulerJob = scope.launch {
             // If a transition is currently running, cancel it immediately.
             // We are on a new track (or starting fresh), so the old crossfade is stale.

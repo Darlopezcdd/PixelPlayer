@@ -20,13 +20,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Orchestrates live Endless Personal AI DJ sessions (VirtualDJ-grade):
- * - Disables hardware audio offload while DJ mode is active so 100% of real-time DSP effects
- *   (24 dB/oct Bass Kill, Mid/Side Vocal/Beat Mashups, Color FX Sweeps, BPM Dub Echo) are audible.
- * - Curates harmonic Camelot + BPM local-only sets via Gemini (or offline harmonic fallback).
- * - Pre-analyzes upcoming local tracks on-device via [DjAudioAnalyzer] (real BPM, beat-grid phase,
- *   Camelot Key, integrated loudness for auto-gain, smart drop cue-in & outro).
- * - Endless DJ Auto-Refill when <= 3 songs remain, plus live FX Performance Pads on the active deck.
+ * Orchestrates live Endless & Adaptive Personal AI DJ sessions:
+ * - Adaptive Continuation: if a local song is already playing when you enable the DJ, keeps it
+ *   playing uninterrupted as Track #1, analyzes its real BPM + Camelot Key, and seamlessly replaces
+ *   only the upcoming queue after it so the DJ mixes directly out of your playing track.
+ * - Seek & Skip Resilience: seeking forward dynamically compresses/adapts the upcoming mix to fit
+ *   remaining time; seeking backward re-arms the mix trigger; manual Next/Prev cleanly cancels any
+ *   in-flight mix and syncs the DJ to the new track.
+ * - Endless DJ Auto-Refill when <= 3 songs remain, with 48-track history rotation.
  */
 @OptIn(UnstableApi::class)
 @Singleton
@@ -38,10 +39,42 @@ class PersonalDjManager @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PersonalDjManager"
-        private const val MONITOR_POLL_MS = 450L
+        private const val MONITOR_POLL_MS = 400L
         private const val REFILL_THRESHOLD_TRACKS = 3
         private const val MAX_HISTORY_SIZE = 48
         private const val PREANALYZE_LOOKAHEAD = 6
+        private const val MIN_ADAPTIVE_MIX_MS = 2_200L
+        private const val CLUB_FAST_PACING_MS = 92_000L
+
+        /**
+         * Pure helper that dynamically adapts a planned DJ transition to the actual remaining time
+         * in the current track (e.g. when the user scrubs forward near the end of the song).
+         * Returns `null` if too little audio remains (< 1.8s) to start a clean mix.
+         */
+        internal fun adaptTransitionToRemainingTime(
+            plannedStyle: DjMixStyle,
+            plannedDurationMs: Int,
+            remainingMs: Long,
+            manualTrigger: Boolean
+        ): Pair<DjMixStyle, Int>? {
+            if (remainingMs <= 0L) return plannedStyle to plannedDurationMs
+            if (remainingMs < 1_800L && !manualTrigger) return null
+
+            val maxSafeMs = (remainingMs - 550L).coerceAtLeast(MIN_ADAPTIVE_MIX_MS)
+            if (plannedDurationMs.toLong() <= maxSafeMs) {
+                return plannedStyle to plannedDurationMs
+            }
+
+            val adaptedDuration = maxSafeMs.toInt().coerceIn(MIN_ADAPTIVE_MIX_MS.toInt(), plannedDurationMs)
+            val adaptedStyle = when {
+                plannedStyle == DjMixStyle.SMOOTH_FADE -> DjMixStyle.SMOOTH_FADE
+                adaptedDuration < 5_800 -> DjMixStyle.FAKEOUT_DROP
+                adaptedDuration < 9_500 && (plannedStyle == DjMixStyle.MASHUP_BLEND || plannedStyle == DjMixStyle.ACAPELLA_DROP) ->
+                    DjMixStyle.FILTER_ECHO_OUT
+                else -> plannedStyle
+            }
+            return adaptedStyle to adaptedDuration
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -52,44 +85,139 @@ class PersonalDjManager @Inject constructor(
     private var monitorJob: Job? = null
     private var preAnalyzeJob: Job? = null
     private var refillJob: Job? = null
+    private var activeMixJob: Job? = null
 
     private var beatmatchEnabledPref: Boolean = true
     private var clubFastPacingPref: Boolean = true
     private var mixIntensityPref: DjMixIntensity = DjMixIntensity.CLUB_PRO
     private var lastMixedFromIndex: Int = -1
 
+    // Track user seeks so scrubbing forward/backward adapts naturally without double-triggering
+    private var lastObservedMediaId: String? = null
+    private var lastObservedPosMs: Long = 0L
+    private var trackPlayAnchorPosMs: Long = 0L
+
     private val recentSongIds = ArrayDeque<String>(MAX_HISTORY_SIZE + 8)
     private var librarySnapshot: List<Song> = emptyList()
     private var playSetlistCallback: ((List<Song>, Song, String) -> Unit)? = null
+    private var replaceUpcomingCallback: ((List<Song>) -> Unit)? = null
     private var appendSongsCallback: ((List<Song>) -> Unit)? = null
 
     fun startDjSession(
         mood: DjMood,
         allSongs: List<Song>,
+        currentlyPlayingSong: Song? = null,
+        forceFreshStart: Boolean = false,
         onPlaySetlist: (List<Song>, Song, String) -> Unit,
+        onReplaceUpcomingQueue: ((List<Song>) -> Unit)? = null,
         onAppendSongs: (List<Song>) -> Unit = {}
     ) {
         monitorJob?.cancel()
         preAnalyzeJob?.cancel()
         refillJob?.cancel()
+        activeMixJob?.cancel()
         voiceHost.stop()
         lastMixedFromIndex = -1
+        lastObservedMediaId = null
+        lastObservedPosMs = 0L
+        trackPlayAnchorPosMs = 0L
 
         librarySnapshot = allSongs
         playSetlistCallback = onPlaySetlist
+        replaceUpcomingCallback = onReplaceUpcomingQueue
         appendSongsCallback = onAppendSongs
 
-        // CRITICAL: disable hardware audio offload BEFORE starting the DJ queue so every
-        // sample routes through DjDeckFilterAudioProcessor for live club mixing!
         dualPlayerEngine.setDjSessionActive(true)
+
+        val shouldAdaptCurrentTrack = !forceFreshStart &&
+            currentlyPlayingSong != null &&
+            DjTrackAnalyzer.isLocalSong(currentlyPlayingSong) &&
+            onReplaceUpcomingQueue != null
 
         _state.value = DjSessionState.Preparing(
             mood = mood,
-            statusText = "Armando set armónico ${mood.displayName} con tu música local…"
+            statusText = if (shouldAdaptCurrentTrack) {
+                "Adaptando el DJ a «${currentlyPlayingSong?.title}» sin cortar la música…"
+            } else {
+                "Armando set armónico ${mood.displayName} con tu música local…"
+            }
         )
 
         scope.launch {
             val cachedFeatures = buildCachedFeaturesMap(allSongs)
+
+            if (shouldAdaptCurrentTrack && currentlyPlayingSong != null) {
+                // Analyze the currently playing track first so upcoming mixes lock to its real BPM & Key!
+                val anchorFeatures = audioAnalyzer.analyzeSong(currentlyPlayingSong)
+                val anchorProfile = DjTrackAnalyzer.profileSong(currentlyPlayingSong, anchorFeatures)
+                val exclude = HashSet<String>(recentSongIds).apply { add(currentlyPlayingSong.id) }
+
+                val upcomingResult = curator.curateSetlist(
+                    allSongs = allSongs,
+                    mood = mood,
+                    excludeSongIds = exclude,
+                    waveNumber = 1,
+                    anchorBpm = anchorProfile.estimatedBpm,
+                    anchorKey = anchorProfile.camelotKey,
+                    intensity = mixIntensityPref,
+                    cachedFeatures = cachedFeatures + (anchorFeatures?.let { mapOf(currentlyPlayingSong.id to it) } ?: emptyMap())
+                )
+
+                if (upcomingResult.items.isEmpty()) {
+                    dualPlayerEngine.setDjSessionActive(false)
+                    _state.value = DjSessionState.Error("No se encontraron canciones locales suficientes para continuar el mix.")
+                    return@launch
+                }
+
+                val currentItem = DjSetItem(
+                    song = currentlyPlayingSong,
+                    estimatedBpm = anchorProfile.estimatedBpm,
+                    cueInMs = 0L,
+                    peakDropMs = anchorProfile.suggestedPeakDropMs,
+                    transitionDurationMs = mood.defaultTransitionMs,
+                    mixStyle = mood.defaultMixStyle,
+                    energyPhase = DjEnergyPhase.WARM_UP,
+                    stemPlan = "Adaptado en vivo a tu canción actual",
+                    beatPhaseMs = anchorProfile.beatPhaseMs,
+                    outroLeadMs = anchorProfile.suggestedOutroLeadMs,
+                    camelotKey = anchorProfile.camelotKey,
+                    loudnessDb = anchorProfile.loudnessDb,
+                    isAudioAnalyzed = anchorProfile.isAudioAnalyzed
+                )
+
+                val fullSetlist = listOf(currentItem) + upcomingResult.items.filter { it.song.id != currentlyPlayingSong.id }
+                recordHistory(currentlyPlayingSong.id)
+                // Seamlessly replace ONLY the queue after the playing track — zero audio cut!
+                onReplaceUpcomingQueue?.invoke(fullSetlist.drop(1).map { it.song })
+
+                val startPos = dualPlayerEngine.masterPlayer.currentPosition.coerceAtLeast(0L)
+                lastObservedMediaId = currentlyPlayingSong.id
+                lastObservedPosMs = startPos
+                trackPlayAnchorPosMs = startPos
+
+                _state.value = DjSessionState.Live(
+                    mood = mood,
+                    setlist = fullSetlist,
+                    currentIndex = 0,
+                    isMixingNow = false,
+                    activeMixStyle = null,
+                    activeLiveFx = null,
+                    lastDjComment = null,
+                    poweredByGemini = upcomingResult.poweredByGemini,
+                    voiceEnabled = false,
+                    beatmatchEnabled = beatmatchEnabledPref,
+                    clubFastPacingEnabled = clubFastPacingPref,
+                    mixIntensity = mixIntensityPref,
+                    waveNumber = 1,
+                    isRefillingWave = false
+                )
+
+                schedulePreAnalysisAround(1)
+                startMixMonitorLoop()
+                return@launch
+            }
+
+            // Fresh start when nothing local is playing or user tapped "Nuevo"
             val result = curator.curateSetlist(
                 allSongs = allSongs,
                 mood = mood,
@@ -110,6 +238,10 @@ class PersonalDjManager @Inject constructor(
             recordHistory(first.song.id)
             val songs = result.items.map { it.song }
             onPlaySetlist(songs, first.song, "DJ ${mood.displayName}")
+
+            lastObservedMediaId = first.song.id
+            lastObservedPosMs = 0L
+            trackPlayAnchorPosMs = 0L
 
             _state.value = DjSessionState.Live(
                 mood = mood,
@@ -142,16 +274,20 @@ class PersonalDjManager @Inject constructor(
         startDjSession(
             mood = current.mood,
             allSongs = librarySnapshot,
+            currentlyPlayingSong = null,
+            forceFreshStart = true,
             onPlaySetlist = playCb,
+            onReplaceUpcomingQueue = replaceUpcomingCallback,
             onAppendSongs = appendCb
         )
     }
 
     fun mixNow() {
         val current = _state.value as? DjSessionState.Live ?: return
-        if (current.isMixingNow) return
+        if (current.isMixingNow || dualPlayerEngine.isTransitionRunning()) return
         val next = current.nextItem ?: return
-        scope.launch {
+        activeMixJob?.cancel()
+        activeMixJob = scope.launch {
             executeLiveDjMix(current, next, manualTrigger = true)
         }
     }
@@ -208,11 +344,15 @@ class PersonalDjManager @Inject constructor(
         monitorJob?.cancel()
         preAnalyzeJob?.cancel()
         refillJob?.cancel()
+        activeMixJob?.cancel()
         monitorJob = null
         preAnalyzeJob = null
         refillJob = null
+        activeMixJob = null
         lastMixedFromIndex = -1
+        lastObservedMediaId = null
         voiceHost.stop()
+        dualPlayerEngine.cancelNext()
         dualPlayerEngine.setDjSessionActive(false)
         _state.value = DjSessionState.Idle
     }
@@ -237,8 +377,9 @@ class PersonalDjManager @Inject constructor(
         preAnalyzeJob?.cancel()
         preAnalyzeJob = scope.launch {
             val liveSnapshot = _state.value as? DjSessionState.Live ?: return@launch
-            val end = (centerIndex + PREANALYZE_LOOKAHEAD).coerceAtMost(liveSnapshot.setlist.lastIndex)
-            for (idx in centerIndex..end) {
+            val start = centerIndex.coerceIn(0, liveSnapshot.setlist.lastIndex)
+            val end = (start + PREANALYZE_LOOKAHEAD).coerceAtMost(liveSnapshot.setlist.lastIndex)
+            for (idx in start..end) {
                 val latest = _state.value as? DjSessionState.Live ?: break
                 val item = latest.setlist.getOrNull(idx) ?: continue
                 if (item.isAudioAnalyzed) continue
@@ -348,26 +489,53 @@ class PersonalDjManager @Inject constructor(
                 val live = _state.value as? DjSessionState.Live ?: break
                 val player = dualPlayerEngine.masterPlayer
                 val currentMediaId = player.currentMediaItem?.mediaId ?: continue
+                val position = player.currentPosition.coerceAtLeast(0L)
+                val duration = player.duration
+
+                // If a mix flag got out of sync after a user seek/skip cancelled the engine, clear it immediately
+                if (live.isMixingNow && !dualPlayerEngine.isTransitionRunning()) {
+                    _state.value = live.copy(isMixingNow = false, activeMixStyle = null)
+                    continue
+                }
 
                 triggerEndlessRefillIfNeeded(live)
 
+                // Handle manual track skips (Next/Prev) cleanly
                 val matchedIndex = live.setlist.indexOfFirst { it.song.id == currentMediaId }
                 if (matchedIndex != -1 && matchedIndex != live.currentIndex && !live.isMixingNow) {
                     recordHistory(currentMediaId)
+                    lastMixedFromIndex = -1
+                    lastObservedMediaId = currentMediaId
+                    lastObservedPosMs = position
+                    trackPlayAnchorPosMs = position
                     _state.value = live.copy(currentIndex = matchedIndex, activeLiveFx = null)
                     dualPlayerEngine.setLiveFxPad(null)
                     schedulePreAnalysisAround(matchedIndex)
                     continue
                 }
 
+                // Detect manual user seek forward / backward on the same track
+                if (currentMediaId == lastObservedMediaId && !live.isMixingNow) {
+                    if (position < lastObservedPosMs - 3_000L) {
+                        // User rewound: re-arm mix trigger and reset fast-pacing anchor
+                        lastMixedFromIndex = -1
+                        trackPlayAnchorPosMs = position
+                    } else if (position > lastObservedPosMs + 4_000L) {
+                        // User scrubbed forward: re-anchor fast-pacing so it only triggers if near outro
+                        trackPlayAnchorPosMs = position
+                        lastMixedFromIndex = -1
+                    }
+                } else if (currentMediaId != lastObservedMediaId) {
+                    lastObservedMediaId = currentMediaId
+                    trackPlayAnchorPosMs = position
+                }
+                lastObservedPosMs = position
+
                 if (live.isMixingNow || !player.isPlaying) continue
                 val currentItem = live.currentItem ?: continue
                 val nextItem = live.nextItem ?: continue
                 if (lastMixedFromIndex == live.currentIndex) continue
-
-                val duration = player.duration
-                val position = player.currentPosition
-                if (duration <= 0L || position < 5_000L) continue
+                if (duration <= 0L || position < 3_000L) continue
 
                 val remainingMs = duration - position
                 val desiredLeadMs = maxOf(
@@ -375,16 +543,17 @@ class PersonalDjManager @Inject constructor(
                     currentItem.outroLeadMs
                 ).coerceAtMost((duration / 3L).coerceAtLeast(8_000L))
 
-                // Club Fast Pacing (Set Club 90s): in Fiesta mode, fire the next festival mix
-                // right after ~95s of peak playback instead of waiting 3.5 minutes per song!
-                val playedInTrackMs = (position - currentItem.cueInMs).coerceAtLeast(0L)
+                val continuousPlayedMs = (position - trackPlayAnchorPosMs).coerceAtLeast(0L)
                 val clubFastTrigger = live.clubFastPacingEnabled &&
                     live.mood == DjMood.PARTY &&
                     duration > 125_000L &&
-                    playedInTrackMs >= 92_000L
+                    continuousPlayedMs >= CLUB_FAST_PACING_MS
 
-                if (remainingMs in 1_000L..desiredLeadMs || clubFastTrigger) {
-                    executeLiveDjMix(live, nextItem, manualTrigger = false)
+                if (remainingMs in 1_800L..desiredLeadMs || clubFastTrigger) {
+                    activeMixJob?.cancel()
+                    activeMixJob = scope.launch {
+                        executeLiveDjMix(live, nextItem, manualTrigger = false)
+                    }
                 }
             }
         }
@@ -396,24 +565,44 @@ class PersonalDjManager @Inject constructor(
         manualTrigger: Boolean
     ) {
         val currentItem = live.currentItem ?: return
+        val player = dualPlayerEngine.masterPlayer
+        val duration = player.duration
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val remainingMs = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
+
+        val bpm = currentItem.estimatedBpm.coerceIn(70f, 175f)
+        val barMs = ((60_000f / bpm) * 4f).toLong().coerceIn(1_280L, 3_440L)
+        val plannedDurationMs = if (live.beatmatchEnabled && nextItem.mixStyle != DjMixStyle.SMOOTH_FADE) {
+            (nextItem.mixStyle.defaultBars * barMs).coerceIn(3_600L, 19_000L).toInt()
+        } else {
+            nextItem.transitionDurationMs
+        }
+
+        val adapted = adaptTransitionToRemainingTime(
+            plannedStyle = nextItem.mixStyle,
+            plannedDurationMs = plannedDurationMs,
+            remainingMs = remainingMs,
+            manualTrigger = manualTrigger
+        ) ?: return
+
+        val (effectiveStyle, effectiveDurationMs) = adapted
         lastMixedFromIndex = live.currentIndex
         recordHistory(nextItem.song.id)
 
-        // Clear any live performance pad before the automated club transition takes over
         if (live.activeLiveFx != null) {
             dualPlayerEngine.setLiveFxPad(null)
         }
 
-        // Smart Drop Cue-In:
-        // - For FAKEOUT_DROP and ACAPELLA_DROP, cue directly onto the detected Peak Drop/Chorus!
-        // - On manual "Mezclar ya" in Fiesta/Flow, never drop into a silent 0:00 intro!
         val effectiveCueInMs = when {
             live.mood == DjMood.SAD -> nextItem.cueInMs
-            nextItem.mixStyle == DjMixStyle.FAKEOUT_DROP || nextItem.mixStyle == DjMixStyle.ACAPELLA_DROP -> {
+            effectiveStyle == DjMixStyle.FAKEOUT_DROP || effectiveStyle == DjMixStyle.ACAPELLA_DROP -> {
                 val dropTarget = nextItem.peakDropMs.takeIf { it > 4_000L }
                     ?: (nextItem.song.duration * 26L / 100L).coerceIn(14_000L, 48_000L)
-                // Back up slightly before the peak drop for the build-up bars so Drop lands on the Slam!
-                val preDropLeadMs = if (nextItem.mixStyle == DjMixStyle.FAKEOUT_DROP) 4_500L else 3_500L
+                val preDropLeadMs = if (effectiveStyle == DjMixStyle.FAKEOUT_DROP) {
+                    (effectiveDurationMs * 0.65f).toLong().coerceIn(1_800L, 5_000L)
+                } else {
+                    3_500L
+                }
                 (dropTarget - preDropLeadMs).coerceIn(4_000L, (nextItem.song.duration / 2L).coerceAtLeast(8_000L))
             }
             nextItem.cueInMs >= 3_500L -> nextItem.cueInMs
@@ -423,18 +612,9 @@ class PersonalDjManager @Inject constructor(
             else -> nextItem.cueInMs
         }
 
-        // Compute exact bar-locked duration so our UI spinner stays perfectly aligned with the deck swap
-        val bpm = currentItem.estimatedBpm.coerceIn(70f, 175f)
-        val barMs = ((60_000f / bpm) * 4f).toLong().coerceIn(1_280L, 3_440L)
-        val effectiveDurationMs = if (live.beatmatchEnabled && nextItem.mixStyle != DjMixStyle.SMOOTH_FADE) {
-            (nextItem.mixStyle.defaultBars * barMs).coerceIn(3_600L, 19_000L).toInt()
-        } else {
-            nextItem.transitionDurationMs
-        }
-
         _state.value = live.copy(
             isMixingNow = true,
-            activeMixStyle = nextItem.mixStyle,
+            activeMixStyle = effectiveStyle,
             activeLiveFx = null
         )
 
@@ -453,10 +633,10 @@ class PersonalDjManager @Inject constructor(
 
             val mixConfig = DjMixConfig(
                 transitionDurationMs = effectiveDurationMs,
-                mixStyle = nextItem.mixStyle,
+                mixStyle = effectiveStyle,
                 incomingCueInMs = effectiveCueInMs,
                 beatmatchSpeedRatio = speedRatio,
-                bassSwapEnabled = live.beatmatchEnabled && nextItem.mixStyle != DjMixStyle.SMOOTH_FADE,
+                bassSwapEnabled = live.beatmatchEnabled && effectiveStyle != DjMixStyle.SMOOTH_FADE,
                 outgoingBpm = currentItem.estimatedBpm,
                 incomingBpm = nextItem.estimatedBpm,
                 outgoingBeatPhaseMs = currentItem.beatPhaseMs,
@@ -466,20 +646,42 @@ class PersonalDjManager @Inject constructor(
                 harmonicCompatible = CamelotWheel.isHarmonicMatch(currentItem.camelotKey, nextItem.camelotKey)
             )
             dualPlayerEngine.performDjMixTransition(mixConfig)
-            delay(effectiveDurationMs.toLong() + 900L)
+
+            // Wait dynamically until the transition finishes OR is cancelled by a user seek/skip
+            val maxWaitMs = effectiveDurationMs.toLong() + 4_000L
+            var waited = 0L
+            delay(150L)
+            while (dualPlayerEngine.isTransitionRunning() && waited < maxWaitMs) {
+                delay(120L)
+                waited += 120L
+            }
 
             val latest = _state.value as? DjSessionState.Live ?: return
-            val nextIdx = (live.currentIndex + 1).coerceAtMost(latest.setlist.lastIndex)
+            val actualMediaId = dualPlayerEngine.masterPlayer.currentMediaItem?.mediaId
+            val resolvedIndex = latest.setlist.indexOfFirst { it.song.id == actualMediaId }
+                .takeIf { it != -1 }
+                ?: latest.currentIndex
+
+            val newPos = dualPlayerEngine.masterPlayer.currentPosition.coerceAtLeast(0L)
+            lastObservedMediaId = actualMediaId
+            lastObservedPosMs = newPos
+            trackPlayAnchorPosMs = newPos
+            if (resolvedIndex == latest.currentIndex) {
+                // Transition was cancelled by a user seek — re-arm so outro can mix later!
+                lastMixedFromIndex = -1
+            }
+
             _state.value = latest.copy(
-                currentIndex = nextIdx,
+                currentIndex = resolvedIndex,
                 isMixingNow = false,
                 activeMixStyle = null
             )
-            schedulePreAnalysisAround(nextIdx)
+            schedulePreAnalysisAround(resolvedIndex)
             triggerEndlessRefillIfNeeded(_state.value as DjSessionState.Live)
         } catch (err: Exception) {
             Timber.tag(TAG).w(err, "DJ live mix failed")
             val latest = _state.value as? DjSessionState.Live ?: return
+            lastMixedFromIndex = -1
             _state.value = latest.copy(isMixingNow = false, activeMixStyle = null)
         }
     }

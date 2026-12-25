@@ -503,6 +503,9 @@ class PlaybackStateHolder @Inject constructor(
         if (castSession != null && castSession.remoteMediaClient != null) {
             castStateHolder.castPlayer?.previous()
         } else {
+            if (dualPlayerEngine.isTransitionRunning()) {
+                dualPlayerEngine.cancelNext()
+            }
             val controller = activeLocalPlayer()
              if (controller.currentPosition > 10000) { // 10 seconds
                  controller.seekTo(0)
@@ -517,6 +520,9 @@ class PlaybackStateHolder @Inject constructor(
         if (castSession != null && castSession.remoteMediaClient != null) {
             castStateHolder.castPlayer?.next()
         } else {
+            if (dualPlayerEngine.isTransitionRunning()) {
+                dualPlayerEngine.cancelNext()
+            }
              activeLocalPlayer().seekToNext()
         }
     }

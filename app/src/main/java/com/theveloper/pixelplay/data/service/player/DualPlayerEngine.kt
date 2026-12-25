@@ -782,7 +782,12 @@ class DualPlayerEngine @Inject constructor(
      */
     fun notifyExternalSeekInitiated() {
         lastSeekAtMs = SystemClock.elapsedRealtime()
+        if (transitionRunning) {
+            cancelNext()
+        }
     }
+
+    fun isDjSessionActive(): Boolean = djSessionActive
 
     fun removeTransitionFinishedListener(listener: () -> Unit) {
         onTransitionFinishedListeners.remove(listener)
@@ -1439,11 +1444,15 @@ class DualPlayerEngine @Inject constructor(
         resetPreparedWindowState()
         playerB?.takeIf { it.mediaItemCount > 0 }?.let { auxiliaryPlayer ->
             try {
+                deckDjFilters[auxiliaryPlayer]?.resetFlat()
+                com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.safeResetPlaybackSpeed(auxiliaryPlayer)
                 auxiliaryPlayer.stop()
                 auxiliaryPlayer.clearMediaItems()
             } catch (e: Exception) { /* Ignore */ }
         }
         if (::playerA.isInitialized) {
+            deckDjFilters[playerA]?.resetFlat()
+            com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.safeResetPlaybackSpeed(playerA)
             playerA.volume = 1f
             if (shouldPublishMasterPlayer) {
                 onPlayerSwappedListeners.forEach { it(playerA) }
@@ -1642,149 +1651,127 @@ class DualPlayerEngine @Inject constructor(
         transitionStartedAtMs = SystemClock.elapsedRealtime()
         setDjSessionActive(true)
         transitionJob = scope.launch {
-            val outgoingPlayer = playerA
-            val incomingPlayer = playerB
-            val outgoingFilter = deckDjFilters[outgoingPlayer]
-            val incomingFilter = incomingPlayer?.let { deckDjFilters[it] }
             try {
-                if (incomingPlayer == null || incomingPlayer.mediaItemCount == 0) {
-                    outgoingPlayer.volume = 1f
-                    setPauseAtEndOfMediaItems(false)
-                    return@launch
-                }
-
-                if (incomingPlayer.playbackState == Player.STATE_IDLE) incomingPlayer.prepare()
-                if (incomingPlayer.playbackState == Player.STATE_BUFFERING) {
-                    if (!awaitPlayerReady(incomingPlayer, 3500L)) {
-                        outgoingPlayer.volume = 1f
-                        setPauseAtEndOfMediaItems(false)
-                        return@launch
-                    }
-                }
-
-                val targetSpeed = mixConfig.beatmatchSpeedRatio.coerceIn(0.93f, 1.07f)
-                val outgoingEndSpeed = (1.0f / targetSpeed).coerceIn(0.93f, 1.07f)
-                incomingPlayer.playbackParameters = PlaybackParameters(targetSpeed, 1.0f)
-
-                val bpm = mixConfig.outgoingBpm.coerceIn(70f, 175f)
-                val beatMs = (60_000f / bpm).toLong().coerceIn(320L, 860L)
-                val dottedEighthEchoMs = (beatMs * 0.75f).coerceIn(200f, 680f)
-
-                if (mixConfig.bassSwapEnabled && outgoingPlayer.isPlaying) {
-                    val curPos = outgoingPlayer.currentPosition.coerceAtLeast(0L)
-                    val offsetInBeat = ((curPos - mixConfig.outgoingBeatPhaseMs) % beatMs + beatMs) % beatMs
-                    val waitForDownbeatMs = (beatMs - offsetInBeat) % beatMs
-                    if (waitForDownbeatMs in 18L..(beatMs - 18L)) {
-                        delay(waitForDownbeatMs)
-                    }
-                }
-
-                val outgoingStartVolume = (outgoingPlayer.volume * mixConfig.outgoingLoudnessGain).coerceIn(0.25f, 1f)
-                val incomingTarget = ((incomingTrackReplayGainVolume ?: 1f) * mixConfig.incomingLoudnessGain).coerceIn(0.55f, 1f)
-                incomingPlayer.volume = 0f
-
-                val barLockedDurationMs = (mixConfig.mixStyle.defaultBars * beatMs * 4L).coerceIn(3_600L, 19_000L)
-                val duration = if (mixConfig.bassSwapEnabled && mixConfig.mixStyle != com.theveloper.pixelplay.data.ai.dj.DjMixStyle.SMOOTH_FADE) {
-                    barLockedDurationMs
-                } else {
-                    mixConfig.transitionDurationMs.toLong().coerceIn(3_000L, 18_500L)
-                }
-
-                com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.primeDecks(
-                    mixStyle = mixConfig.mixStyle,
-                    clubDspEnabled = mixConfig.bassSwapEnabled,
-                    outgoingFilter = outgoingFilter,
-                    incomingFilter = incomingFilter
-                )
-
-                if (!outgoingPlayer.isPlaying && outgoingPlayer.playbackState == Player.STATE_READY) {
-                    outgoingPlayer.play()
-                }
-                incomingPlayer.playWhenReady = true
-                incomingPlayer.play()
-
-                incomingPlayer.repeatMode = outgoingPlayer.repeatMode
-                incomingPlayer.shuffleModeEnabled = outgoingPlayer.shuffleModeEnabled
-                outgoingPlayer.pauseAtEndOfMediaItems = true
-                incomingPlayer.pauseAtEndOfMediaItems = false
-                onTransitionDisplayPlayerListeners.forEach { it(incomingPlayer) }
-
-                val startedAtMs = SystemClock.elapsedRealtime()
-                var stepCount = 0
-
-                while (true) {
-                    val elapsed = (SystemClock.elapsedRealtime() - startedAtMs).coerceAtMost(duration)
-                    val progress = (elapsed.toFloat() / duration).coerceIn(0f, 1f)
-
-                    if (mixConfig.bassSwapEnabled && kotlin.math.abs(targetSpeed - 1.0f) > 0.005f && stepCount % 6 == 0) {
-                        val curInSpeed = targetSpeed + (1.0f - targetSpeed) * progress
-                        val curOutSpeed = 1.0f + (outgoingEndSpeed - 1.0f) * progress
-                        runCatching { incomingPlayer.playbackParameters = PlaybackParameters(curInSpeed, 1.0f) }
-                        runCatching { outgoingPlayer.playbackParameters = PlaybackParameters(curOutSpeed, 1.0f) }
-                    }
-                    stepCount++
-
-                    com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.applyFrame(
-                        mixStyle = mixConfig.mixStyle,
-                        clubDspEnabled = mixConfig.bassSwapEnabled,
-                        progress = progress,
-                        outgoingStartVolume = outgoingStartVolume,
-                        incomingTarget = incomingTarget,
-                        beatMs = beatMs,
-                        dottedEighthEchoMs = dottedEighthEchoMs,
-                        outgoingPlayer = outgoingPlayer,
-                        incomingPlayer = incomingPlayer,
-                        outgoingFilter = outgoingFilter,
-                        incomingFilter = incomingFilter
-                    )
-
-                    if (elapsed >= duration) break
-                    delay(30L)
-                }
-
-                outgoingFilter?.resetFlat()
-                incomingFilter?.resetFlat()
-                runCatching { incomingPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f) }
-                runCatching { outgoingPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f) }
-                outgoingPlayer.volume = 0f
-                incomingPlayer.volume = incomingTarget
-                incomingTrackReplayGainVolume = null
-
-                removeMasterPlayerListeners(outgoingPlayer)
-                playerA = incomingPlayer
-                playerB = outgoingPlayer
-                activeWindowStartIndex = preparedWindowStartIndex
-                activePlayerUsesWindowedQueue = preparedPlayerUsesWindowedQueue
-                resetPreparedWindowState()
-
-                playerA.pauseAtEndOfMediaItems = false
-                playerB?.pauseAtEndOfMediaItems = false
-                addMasterPlayerListeners(playerA)
-                if (playerA.playWhenReady) requestAudioFocus()
-
-                onPlayerSwappedListeners.forEach { it(playerA) }
-                _activeAudioSessionId.value = playerA.audioSessionId
-
-                playerB?.pause()
-                playerB?.stop()
-                playerB?.clearMediaItems()
-                setPauseAtEndOfMediaItems(false)
+                executeDjMixInternal(mixConfig)
             } catch (e: Exception) {
                 if (e !is kotlinx.coroutines.CancellationException) {
                     Timber.tag("TransitionDebug").e(e, "Error performing DJ mix transition")
                 }
-                outgoingPlayer.volume = 1f
-                runCatching { outgoingPlayer.playbackParameters = PlaybackParameters(1.0f, 1.0f) }
+                playerA.volume = 1f
+                com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.safeResetPlaybackSpeed(playerA)
                 setPauseAtEndOfMediaItems(false)
                 playerB?.stop()
             } finally {
-                outgoingFilter?.resetFlat()
-                incomingFilter?.resetFlat()
+                deckDjFilters[playerA]?.resetFlat()
+                playerB?.let { deckDjFilters[it]?.resetFlat() }
                 transitionRunning = false
                 lastTransitionFinishedAtMs = SystemClock.elapsedRealtime()
                 onTransitionFinishedListeners.forEach { it() }
             }
         }
+    }
+
+    /**
+     * Separate helper with zero try/catch/finally or early return@launch so Kotlin/R8 compiles
+     * a minimal, verifier-clean coroutine state machine (matches [performOverlapTransition]).
+     */
+    private suspend fun executeDjMixInternal(mixConfig: com.theveloper.pixelplay.data.ai.dj.DjMixConfig) {
+        val outgoingPlayer = playerA
+        val incomingPlayer = playerB
+        if (incomingPlayer == null || incomingPlayer.mediaItemCount == 0) {
+            outgoingPlayer.volume = 1f
+            setPauseAtEndOfMediaItems(false)
+            return
+        }
+
+        if (incomingPlayer.playbackState == Player.STATE_IDLE) incomingPlayer.prepare()
+        if (incomingPlayer.playbackState == Player.STATE_BUFFERING) {
+            if (!awaitPlayerReady(incomingPlayer, 3500L)) {
+                outgoingPlayer.volume = 1f
+                setPauseAtEndOfMediaItems(false)
+                return
+            }
+        }
+
+        val waitMs = com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.computeDownbeatWaitMs(
+            mixConfig = mixConfig,
+            outgoingPlayer = outgoingPlayer
+        )
+        if (waitMs > 0L) {
+            delay(waitMs)
+        }
+
+        val outgoingFilter = deckDjFilters[outgoingPlayer]
+        val incomingFilter = deckDjFilters[incomingPlayer]
+        val session = com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.createSession(
+            mixConfig = mixConfig,
+            outgoingPlayer = outgoingPlayer,
+            incomingReplayGain = incomingTrackReplayGainVolume,
+            nowMs = SystemClock.elapsedRealtime()
+        )
+
+        incomingPlayer.playbackParameters = PlaybackParameters(session.targetSpeed, 1.0f)
+        incomingPlayer.volume = 0f
+
+        com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.primeDecks(
+            mixStyle = session.mixStyle,
+            clubDspEnabled = session.clubDspEnabled,
+            outgoingFilter = outgoingFilter,
+            incomingFilter = incomingFilter
+        )
+
+        if (!outgoingPlayer.isPlaying && outgoingPlayer.playbackState == Player.STATE_READY) {
+            outgoingPlayer.play()
+        }
+        incomingPlayer.playWhenReady = true
+        incomingPlayer.play()
+
+        incomingPlayer.repeatMode = outgoingPlayer.repeatMode
+        incomingPlayer.shuffleModeEnabled = outgoingPlayer.shuffleModeEnabled
+        outgoingPlayer.pauseAtEndOfMediaItems = true
+        incomingPlayer.pauseAtEndOfMediaItems = false
+        onTransitionDisplayPlayerListeners.forEach { it(incomingPlayer) }
+
+        while (true) {
+            val done = com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.stepFrame(
+                session = session,
+                nowMs = SystemClock.elapsedRealtime(),
+                outgoingPlayer = outgoingPlayer,
+                incomingPlayer = incomingPlayer,
+                outgoingFilter = outgoingFilter,
+                incomingFilter = incomingFilter
+            )
+            if (done) break
+            delay(30L)
+        }
+
+        outgoingFilter?.resetFlat()
+        incomingFilter?.resetFlat()
+        com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.safeResetPlaybackSpeed(incomingPlayer)
+        com.theveloper.pixelplay.data.ai.dj.DjMixAutomation.safeResetPlaybackSpeed(outgoingPlayer)
+        outgoingPlayer.volume = 0f
+        incomingPlayer.volume = session.incomingTarget
+        incomingTrackReplayGainVolume = null
+
+        removeMasterPlayerListeners(outgoingPlayer)
+        playerA = incomingPlayer
+        playerB = outgoingPlayer
+        activeWindowStartIndex = preparedWindowStartIndex
+        activePlayerUsesWindowedQueue = preparedPlayerUsesWindowedQueue
+        resetPreparedWindowState()
+
+        playerA.pauseAtEndOfMediaItems = false
+        playerB?.pauseAtEndOfMediaItems = false
+        addMasterPlayerListeners(playerA)
+        if (playerA.playWhenReady) requestAudioFocus()
+
+        onPlayerSwappedListeners.forEach { it(playerA) }
+        _activeAudioSessionId.value = playerA.audioSessionId
+
+        playerB?.pause()
+        playerB?.stop()
+        playerB?.clearMediaItems()
+        setPauseAtEndOfMediaItems(false)
     }
 
     private fun ensureQueueSnapshot(): List<MediaItem> {
