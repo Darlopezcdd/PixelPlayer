@@ -51,6 +51,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.size.Size
+import com.theveloper.pixelplay.data.ai.dj.CamelotWheel
+import com.theveloper.pixelplay.data.ai.dj.DjLiveFxPad
 import com.theveloper.pixelplay.data.ai.dj.DjMixIntensity
 import com.theveloper.pixelplay.data.ai.dj.DjMood
 import com.theveloper.pixelplay.data.ai.dj.DjSessionState
@@ -200,9 +202,9 @@ fun PersonalDjSheet(
     onMixNow: () -> Unit,
     onRefreshSet: () -> Unit,
     onStopDj: () -> Unit,
-    onVoiceToggle: (Boolean) -> Unit,
     onBeatmatchToggle: (Boolean) -> Unit,
     onMixIntensityChange: (DjMixIntensity) -> Unit,
+    onLiveFxPadToggle: (DjLiveFxPad) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -354,7 +356,12 @@ fun PersonalDjSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val currentBpm = djState.currentItem?.estimatedBpm?.toInt() ?: 120
-                                val bpmTag = if (djState.currentItem?.isAudioAnalyzed == true) "$currentBpm BPM · Real" else "$currentBpm BPM"
+                                val currentKey = djState.currentItem?.camelotKey?.let { " · $it" }.orEmpty()
+                                val bpmTag = if (djState.currentItem?.isAudioAnalyzed == true) {
+                                    "$currentBpm BPM$currentKey · Real"
+                                } else {
+                                    "$currentBpm BPM"
+                                }
                                 Text(
                                     text = if (djState.isMixingNow) {
                                         "⚡ ${djState.activeMixStyle?.label ?: "Mezclando"}…"
@@ -376,11 +383,22 @@ fun PersonalDjSheet(
                                 )
                             }
 
-                            djState.lastDjComment?.let { comment ->
+                            // Harmonic Deck A -> Deck B Preview Line
+                            djState.nextItem?.let { next ->
+                                val curKey = djState.currentItem?.camelotKey
+                                val nextKey = next.camelotKey
+                                val harmonicBadge = if (curKey != null && nextKey != null) {
+                                    if (CamelotWheel.isHarmonicMatch(curKey, nextKey)) "✨ Armónico ($curKey → $nextKey)"
+                                    else "⚡ Cambio ($curKey → $nextKey)"
+                                } else {
+                                    "Siguiente: ${next.mixStyle.label}"
+                                }
                                 Text(
-                                    text = "“$comment”",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    text = "$harmonicBadge · ${next.song.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -462,51 +480,74 @@ fun PersonalDjSheet(
                         }
                     }
 
-                    // Controls: Voice MC + Beatmatch/Bass Swap
+                    // Live Performance FX Pads (Real-time Pioneer/VirtualDJ DSP!)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        DjLiveFxPad.entries.forEach { pad ->
+                            val isActive = djState.activeLiveFx == pad
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isActive) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActive) MaterialTheme.colorScheme.tertiary
+                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !djState.isMixingNow) { onLiveFxPadToggle(pad) }
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Text("Voz DJ", style = MaterialTheme.typography.labelMedium)
+                                    Text(text = pad.emoji, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = pad.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isActive) MaterialTheme.colorScheme.onTertiary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                Switch(
-                                    checked = djState.voiceEnabled,
-                                    onCheckedChange = onVoiceToggle
-                                )
                             }
                         }
+                    }
 
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.weight(1f)
+                    // Sync & Club DSP Switch (DJ voice removed per user preference)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Bass Swap", style = MaterialTheme.typography.labelMedium)
-                                Switch(
-                                    checked = djState.beatmatchEnabled,
-                                    onCheckedChange = onBeatmatchToggle
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Beatmatch + DSP Club (Mid/Side + Filter + Echo)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Alineación por compases y mezcla armónica Camelot",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            Switch(
+                                checked = djState.beatmatchEnabled,
+                                onCheckedChange = onBeatmatchToggle
+                            )
                         }
                     }
 
@@ -557,8 +598,9 @@ fun PersonalDjSheet(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        val keyChip = item.camelotKey?.let { " · $it" }.orEmpty()
                                         Text(
-                                            text = "${item.song.displayArtist} · ${item.estimatedBpm.toInt()} BPM · ${item.mixStyle.label}",
+                                            text = "${item.song.displayArtist} · ${item.estimatedBpm.toInt()} BPM$keyChip · ${item.mixStyle.label}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

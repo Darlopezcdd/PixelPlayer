@@ -211,4 +211,97 @@ class DjEngineTest {
             assertEquals(65, selected.map { it.id }.toSet().size)
         }
     }
+
+    @Test
+    fun `DjDeckFilterAudioProcessor stays active when configured and separates Mid-Side vocal vs beat bed`() {
+        val sampleRate = 48_000
+        val frames = 4096
+
+        // Confirm Media3 never excludes the processor when track starts flat
+        val flatProc = DjDeckFilterAudioProcessor()
+        flatProc.configure(AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+        flatProc.resetFlat()
+        assertTrue(flatProc.isActive(), "DJ processor must remain active once configured so live FX work mid-track")
+
+        // Helper measuring Mid and Side RMS after stereo DSP processing
+        fun measureMidSide(configure: (DjDeckFilterAudioProcessor) -> Unit): Pair<Double, Double> {
+            val proc = DjDeckFilterAudioProcessor()
+            proc.configure(AudioFormat(sampleRate, 2, C.ENCODING_PCM_FLOAT))
+            configure(proc)
+            proc.flush()
+
+            val buf = ByteBuffer.allocateDirect(frames * 2 * Float.SIZE_BYTES).order(ByteOrder.nativeOrder())
+            for (i in 0 until frames) {
+                // Center 1250 Hz (vocal in Mid) + Side 1250 Hz (stereo synth out-of-phase)
+                val midSig = 0.35 * sin(2.0 * PI * 1250.0 * i / sampleRate)
+                val sideSig = 0.35 * sin(2.0 * PI * 1250.0 * i / sampleRate + 0.5)
+                buf.putFloat((midSig + sideSig).toFloat())
+                buf.putFloat((midSig - sideSig).toFloat())
+            }
+            buf.flip()
+            proc.queueInput(buf)
+            val out = proc.getOutput().order(ByteOrder.nativeOrder())
+            var midSq = 0.0
+            var sideSq = 0.0
+            var n = 0
+            while (out.remaining() >= 8) {
+                val l = out.float.toDouble()
+                val r = out.float.toDouble()
+                val m = (l + r) * 0.5
+                val s = (l - r) * 0.5
+                midSq += m * m
+                sideSq += s * s
+                n++
+            }
+            return sqrt(midSq / n.coerceAtLeast(1)) to sqrt(sideSq / n.coerceAtLeast(1))
+        }
+
+        val (flatMid, flatSide) = measureMidSide { it.resetFlat() }
+        val (vocalMid, vocalSide) = measureMidSide { it.setMixerState(vocalFocus = 1.0f) }
+        val (beatMid, beatSide) = measureMidSide { it.setMixerState(beatBed = 1.0f) }
+
+        assertTrue(vocalSide < flatSide * 0.45, "Vocal focus should suppress stereo Side ($vocalSide vs $flatSide)")
+        assertTrue(vocalMid > flatMid * 0.85, "Vocal focus should preserve center Mid ($vocalMid vs $flatMid)")
+        assertTrue(beatMid < flatMid * 0.45, "BeatBed should carve Mid vocal pocket ($beatMid vs $flatMid)")
+        assertTrue(beatSide > flatSide * 0.95, "BeatBed should preserve wide stereo Side ($beatSide vs $flatSide)")
+    }
+
+    @Test
+    fun `CamelotWheel and Goertzel Chromagram detect A-minor 8A and guard harmonic mashups`() {
+        assertEquals(1.0f, CamelotWheel.compatibilityScore("8A", "8A"), 0.001f)
+        assertTrue(CamelotWheel.isHarmonicMatch("8A", "9A"))
+        assertTrue(CamelotWheel.isHarmonicMatch("8A", "8B"))
+        assertFalse(CamelotWheel.isHarmonicMatch("8A", "2A"))
+
+        // Harsh key clash must NEVER pick long MASHUP_BLEND — should switch to Filter+Echo or Drop Cut
+        val (clashStyle, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
+            mood = DjMood.PARTY,
+            intensity = DjMixIntensity.LONG_MASHUPS,
+            outgoingBpm = 124f,
+            incomingBpm = 124f,
+            trackIndex = 0,
+            outgoingKey = "8A",
+            incomingKey = "2A"
+        )
+        assertTrue(clashStyle == DjMixStyle.FILTER_ECHO_OUT || clashStyle == DjMixStyle.DROP_CUT)
+
+        // Synthesize A minor triad (A3=220Hz, C4=261.63Hz, E4=329.63Hz) -> should detect 8A
+        val sr = 11_025
+        val pcm = FloatArray(sr * 2) { i ->
+            val t = i.toDouble() / sr
+            (0.45 * sin(2.0 * PI * 220.0 * t) +
+                0.35 * sin(2.0 * PI * 261.6256 * t) +
+                0.35 * sin(2.0 * PI * 329.6276 * t)).toFloat()
+        }
+        val chroma = DjAudioAnalyzer.computeChromaFromMonoPcm(pcm, sr)
+        val detectedKey = DjAudioAnalyzer.detectCamelotKeyFromChroma(chroma)
+        assertTrue(
+            detectedKey == "8A" || detectedKey == "8B",
+            "Expected A-minor/C-major (8A/8B) from A-C-E triad, got $detectedKey"
+        )
+
+        // Loudness auto-gain sanity
+        assertTrue(DjAudioAnalyzer.computeAutoGainLinear(-19.0f) > 1.1f)
+        assertTrue(DjAudioAnalyzer.computeAutoGainLinear(-7.0f) < 0.85f)
+    }
 }

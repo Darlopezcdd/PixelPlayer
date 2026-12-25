@@ -443,7 +443,11 @@ class MediaControllerSyncStateHolder @Inject constructor(
                 playWhenReady = player.playWhenReady
             )
         }
+        playbackStateHolder.clearCurrentPositionHints(mediaItem.mediaId)
         syncPlaybackPositionFromPlayer(mediaItem.mediaId, currentPosition)
+        if (player.isPlaying || player.playWhenReady) {
+            playbackStateHolder.ensureProgressUpdatesRunning()
+        }
 
         song?.let { currentSongValue ->
             cb.scope.launch {
@@ -728,10 +732,14 @@ class MediaControllerSyncStateHolder @Inject constructor(
                                 playWhenReady = playerCtrl.playWhenReady
                             )
                         }
+                        playbackStateHolder.clearCurrentPositionHints(transitionedItem.mediaId)
                         val transitionPosition = syncPlaybackPositionFromPlayer(
                             transitionedItem.mediaId,
                             playerCtrl.currentPosition.coerceAtLeast(0L)
                         )
+                        if (playerCtrl.isPlaying || playerCtrl.playWhenReady) {
+                            playbackStateHolder.ensureProgressUpdatesRunning()
+                        }
 
                         song?.let { currentSongValue ->
                             launch {
