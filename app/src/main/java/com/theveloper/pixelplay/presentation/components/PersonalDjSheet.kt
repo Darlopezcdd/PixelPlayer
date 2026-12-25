@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Stop
@@ -38,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -52,8 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.size.Size
 import com.theveloper.pixelplay.data.ai.dj.CamelotWheel
-import com.theveloper.pixelplay.data.ai.dj.DjLiveFxPad
-import com.theveloper.pixelplay.data.ai.dj.DjMixIntensity
 import com.theveloper.pixelplay.data.ai.dj.DjMood
 import com.theveloper.pixelplay.data.ai.dj.DjSessionState
 
@@ -121,9 +117,9 @@ fun PersonalDjHomeCard(
                             )
                             Text(
                                 text = when (djState) {
-                                    is DjSessionState.Live -> "En vivo · ${djState.mood.emoji} ${djState.mood.displayName} · Solo música local"
+                                    is DjSessionState.Live -> "En vivo · ${djState.mood.emoji} ${djState.mood.displayName} · 100% Automático"
                                     is DjSessionState.Preparing -> djState.statusText
-                                    else -> "Mezclas reales con Beatmatch y Bass Swap (local)"
+                                    else -> "Mashups, Loop Rolls y Fake-Out Drops automáticos"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -202,10 +198,6 @@ fun PersonalDjSheet(
     onMixNow: () -> Unit,
     onRefreshSet: () -> Unit,
     onStopDj: () -> Unit,
-    onBeatmatchToggle: (Boolean) -> Unit,
-    onClubFastPacingToggle: (Boolean) -> Unit,
-    onMixIntensityChange: (DjMixIntensity) -> Unit,
-    onLiveFxPadToggle: (DjLiveFxPad) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -220,36 +212,30 @@ fun PersonalDjSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp)
+                )
+                Column {
+                    Text(
+                        text = "DJ Personal IA",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
                     )
-                    Column {
-                        Text(
-                            text = "DJ Personal IA",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "100% con tus canciones locales · Gemini + Dual Deck DSP",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "100% automático · Solo tu música local · Mezclas de festival",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
-            // 3 Mood Selector Cards
+            // 3 Mood Selector Cards — 1 tap and the DJ handles everything automatically!
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -300,7 +286,7 @@ fun PersonalDjSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Elige un modo (Fiesta, Triste o Flow) para que tu DJ arme un set con tu biblioteca local y mezcle automáticamente con Beatmatch y Bass Swap.",
+                            text = "Solo elige Fiesta, Triste o Flow. Tu DJ hace todo automáticamente: analiza BPM y tonalidad Camelot, arma la curva de energía y lanza Acapellas sobre Drops, Loop Rolls, Fake-Out Drops y Mashups sin que tengas que tocar nada.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)
@@ -341,7 +327,7 @@ fun PersonalDjSheet(
                 }
 
                 is DjSessionState.Live -> {
-                    // Live Deck Status & Comment
+                    // Clean Automatic Live DJ Status & Blueprint Card
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -367,31 +353,27 @@ fun PersonalDjSheet(
                                     text = if (djState.isMixingNow) {
                                         "⚡ ${djState.activeMixStyle?.label ?: "Mezclando"}…"
                                     } else {
-                                        "🎧 Deck A · $bpmTag"
+                                        "🎧 En vivo · $bpmTag"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = buildString {
-                                        append("∞ Tanda #${djState.waveNumber}")
-                                        append(" · ")
-                                        append(if (djState.poweredByGemini) "Gemini" else "Local")
-                                    },
+                                    text = "∞ Tanda #${djState.waveNumber} · ${if (djState.poweredByGemini) "Gemini" else "Local"}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
-                            // Festival Blueprint Preview: Energy Phase + Harmonic Camelot + Stem Plan + Wow Factor
                             djState.nextItem?.let { next ->
                                 val curPhase = djState.currentItem?.energyPhase
-                                val curKey = djState.currentItem?.camelotKey
-                                val nextKey = next.camelotKey
-                                val relation = CamelotWheel.relationLabel(curKey, nextKey)
+                                val relation = CamelotWheel.relationLabel(
+                                    djState.currentItem?.camelotKey,
+                                    next.camelotKey
+                                )
                                 Text(
-                                    text = "${curPhase?.emoji ?: "🔥"} ${curPhase?.label ?: "Set"} (${curPhase?.levelText ?: "8/10"}) · $relation",
+                                    text = "${curPhase?.emoji ?: "🔥"} ${curPhase?.label ?: "Set"} · $relation",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.secondary,
@@ -405,15 +387,6 @@ fun PersonalDjSheet(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                next.wowFactor?.let { wow ->
-                                    Text(
-                                        text = "✨ $wow",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
                             }
 
                             Row(
@@ -461,127 +434,12 @@ fun PersonalDjSheet(
                         }
                     }
 
-                    // Mix Intensity Selector (Club Pro / Mashups Pro / Suave)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        DjMixIntensity.entries.forEach { intensity ->
-                            val selected = djState.mixIntensity == intensity
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) MaterialTheme.colorScheme.secondary else Color.Transparent
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onMixIntensityChange(intensity) }
-                            ) {
-                                Text(
-                                    text = intensity.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-
-                    // Live Performance FX Pads (Real-time Pioneer/VirtualDJ DSP!)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        DjLiveFxPad.entries.forEach { pad ->
-                            val isActive = djState.activeLiveFx == pad
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (isActive) MaterialTheme.colorScheme.tertiary
-                                else MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isActive) MaterialTheme.colorScheme.tertiary
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(enabled = !djState.isMixingNow) { onLiveFxPadToggle(pad) }
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(text = pad.emoji, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        text = pad.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isActive) MaterialTheme.colorScheme.onTertiary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Sync & Club Pacing Switches (Compact 2-column)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("DSP Club", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                Switch(
-                                    checked = djState.beatmatchEnabled,
-                                    onCheckedChange = onBeatmatchToggle
-                                )
-                            }
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Set 90s ⚡", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                Switch(
-                                    checked = djState.clubFastPacingEnabled,
-                                    onCheckedChange = onClubFastPacingToggle
-                                )
-                            }
-                        }
-                    }
-
                     // Upcoming Setlist
                     Text(
                         text = if (djState.isRefillingWave) {
                             "∞ Preparando siguiente tanda fresca…"
                         } else {
-                            "Próximas mezclas (${djState.setlist.size} temas · DJ Infinito)"
+                            "Próximas mezclas automáticas (${djState.setlist.size} temas)"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
@@ -591,7 +449,7 @@ fun PersonalDjSheet(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 220.dp),
+                            .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(djState.setlist, key = { idx, item -> "${idx}_${item.song.id}" }) { idx, item ->

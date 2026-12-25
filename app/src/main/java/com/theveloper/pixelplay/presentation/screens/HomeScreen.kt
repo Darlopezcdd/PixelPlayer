@@ -595,10 +595,6 @@ fun HomeScreen(
             onMixNow = { playerViewModel.personalDjManager.mixNow() },
             onRefreshSet = { playerViewModel.personalDjManager.refreshSet() },
             onStopDj = { playerViewModel.personalDjManager.stopDjSession() },
-            onBeatmatchToggle = { playerViewModel.personalDjManager.setBeatmatchEnabled(it) },
-            onClubFastPacingToggle = { playerViewModel.personalDjManager.setClubFastPacingEnabled(it) },
-            onMixIntensityChange = { playerViewModel.personalDjManager.setMixIntensity(it) },
-            onLiveFxPadToggle = { playerViewModel.personalDjManager.toggleLiveFxPad(it) },
             onDismiss = { showPersonalDjSheet = false }
         )
     }
