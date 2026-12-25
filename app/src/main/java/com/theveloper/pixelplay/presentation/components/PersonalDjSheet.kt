@@ -119,7 +119,7 @@ fun PersonalDjHomeCard(
                                 text = when (djState) {
                                     is DjSessionState.Live -> "En vivo · ${djState.mood.emoji} ${djState.mood.displayName} · 100% Automático"
                                     is DjSessionState.Preparing -> djState.statusText
-                                    else -> "Mashups, Loop Rolls y Fake-Out Drops automáticos"
+                                    else -> "Mezclas limpias, armónicas y 100% automáticas"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -286,7 +286,7 @@ fun PersonalDjSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Solo elige Fiesta, Triste o Flow. Tu DJ hace todo automáticamente: analiza BPM y tonalidad Camelot, arma la curva de energía y lanza Acapellas sobre Drops, Loop Rolls, Fake-Out Drops y Mashups sin que tengas que tocar nada.",
+                            text = "Solo elige Fiesta, Triste o Flow. Tu DJ analiza BPM y tonalidad Camelot de cada tema local y mezcla de forma natural (Bass Swap cuando calzan los BPM o Warm Echo-Out limpio cuando cambia el ritmo) sin que tengas que tocar nada.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(16.dp)

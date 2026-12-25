@@ -574,9 +574,11 @@ class MediaControllerSyncStateHolder @Inject constructor(
                         playWhenReady = playerCtrl.playWhenReady
                     )
                 }
-                val shouldKeepSampling = playerCtrl.playWhenReady &&
-                    playerCtrl.playbackState != Player.STATE_IDLE &&
-                    playerCtrl.playbackState != Player.STATE_ENDED
+                val shouldKeepSampling = dualPlayerEngine.isTransitionRunning() || (
+                    playerCtrl.playWhenReady &&
+                        playerCtrl.playbackState != Player.STATE_IDLE &&
+                        playerCtrl.playbackState != Player.STATE_ENDED
+                    )
                 if (isPlaying || shouldKeepSampling) {
                     cb.showSheet()
                     if (isPlaying) {
