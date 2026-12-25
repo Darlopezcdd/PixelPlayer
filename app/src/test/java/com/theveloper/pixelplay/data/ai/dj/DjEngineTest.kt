@@ -174,7 +174,8 @@ class DjEngineTest {
         )
         assertEquals(10, wave1.size)
         assertTrue(wave1.none { it.song.id == "999" })
-        assertTrue(wave1.any { it.mixStyle == DjMixStyle.MASHUP_BLEND })
+        // Unanalyzed songs must safely use clean FILTER_ECHO_OUT instead of forcing messy beat overlaps
+        assertTrue(wave1.all { it.mixStyle == DjMixStyle.FILTER_ECHO_OUT || it.mixStyle == DjMixStyle.BASS_SWAP })
 
         val wave1Ids = wave1.map { it.song.id }.toSet()
         val wave2 = DjTrackAnalyzer.buildOfflineDjSetlist(
@@ -273,21 +274,44 @@ class DjEngineTest {
         assertTrue(CamelotWheel.isHarmonicMatch("8A", "8B"))
         assertFalse(CamelotWheel.isHarmonicMatch("8A", "2A"))
 
-        // Harsh key clash must NEVER pick long MASHUP_BLEND — should switch to Fake-Out Drop, Loop Roll, or Filter+Echo
+        // Harsh key clash must NEVER blend beats — should switch to clean Warm Echo-Out
         val (clashStyle, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
             mood = DjMood.PARTY,
-            intensity = DjMixIntensity.LONG_MASHUPS,
+            intensity = DjMixIntensity.CLUB_PRO,
             outgoingBpm = 124f,
             incomingBpm = 124f,
             trackIndex = 0,
             outgoingKey = "8A",
-            incomingKey = "2A"
+            incomingKey = "2A",
+            bothAnalyzed = true
         )
-        assertTrue(
-            clashStyle == DjMixStyle.FAKEOUT_DROP ||
-                clashStyle == DjMixStyle.LOOP_PITCH_DROP ||
-                clashStyle == DjMixStyle.FILTER_ECHO_OUT
+        assertEquals(DjMixStyle.FILTER_ECHO_OUT, clashStyle)
+
+        // Matching analyzed BPMs & harmonic keys -> silky Bass Swap blend
+        val (harmonicStyle, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
+            mood = DjMood.PARTY,
+            intensity = DjMixIntensity.CLUB_PRO,
+            outgoingBpm = 96f,
+            incomingBpm = 98f,
+            trackIndex = 0,
+            outgoingKey = "8A",
+            incomingKey = "9A",
+            bothAnalyzed = true
         )
+        assertEquals(DjMixStyle.BASS_SWAP, harmonicStyle)
+
+        // Large BPM gap (96 vs 128) -> NEVER stack beats, use clean Warm Echo-Out
+        val (mismatchStyle, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
+            mood = DjMood.PARTY,
+            intensity = DjMixIntensity.CLUB_PRO,
+            outgoingBpm = 96f,
+            incomingBpm = 128f,
+            trackIndex = 0,
+            outgoingKey = "8A",
+            incomingKey = "8A",
+            bothAnalyzed = true
+        )
+        assertEquals(DjMixStyle.FILTER_ECHO_OUT, mismatchStyle)
 
         // Synthesize A minor triad (A3=220Hz, C4=261.63Hz, E4=329.63Hz) -> should detect 8A
         val sr = 11_025
@@ -390,5 +414,57 @@ class DjEngineTest {
             manualTrigger = false
         )
         assertTrue(sadSeek != null && sadSeek.first == DjMixStyle.SMOOTH_FADE && sadSeek.second <= 3_700)
+    }
+
+    @Test
+    fun `Warm Echo-Out syncs delay time and 2-bar duration to Track A BPM`() {
+        // 96 BPM (reggaeton, <= 118 BPM) -> 3/4 beat = 468.75ms, 2 bars = 5000ms
+        assertEquals(468.75f, DjMixAutomation.computeSyncedEchoDelayMs(96f), 0.5f)
+        assertEquals(5_000L, DjMixAutomation.computeTwoBarEchoDurationMs(96f))
+
+        // 126 BPM (house, > 118 BPM) -> 1/2 beat = 238.1ms, 2 bars = 3808ms
+        assertEquals(238.1f, DjMixAutomation.computeSyncedEchoDelayMs(126f), 0.5f)
+        val twoBar126 = DjMixAutomation.computeTwoBarEchoDurationMs(126f)
+        assertTrue(twoBar126 in 3_750L..3_900L, "Expected ~3808ms for 2 bars @ 126 BPM, got $twoBar126")
+    }
+
+    @Test
+    fun `Intro VAD ignores stereo sustained piano pad and accurately detects centered syllable-modulated vocal`() {
+        val hopMs = DjAudioAnalyzer.ENVELOPE_HOP_MS // 20ms -> 50 Hz
+        val totalFrames = 600 // 12 seconds
+        val midVocal = FloatArray(totalFrames)
+        val sideEnv = FloatArray(totalFrames)
+
+        // 0..6.0s (frames 0..299): wide stereo sustained piano/synth pad (high Side, flat Mid) -> NOT vocal!
+        for (i in 0 until 300) {
+            midVocal[i] = 0.22f
+            sideEnv[i] = 0.35f
+        }
+        // 6.0..12.0s (frames 300..599): centered syllable-modulated singing (5 Hz syllable envelope, strong Mid > Side)
+        for (i in 300 until totalFrames) {
+            val tSec = i * hopMs / 1000.0
+            midVocal[i] = (0.45 + 0.35 * sin(2.0 * PI * 5.0 * tSec)).toFloat().coerceAtLeast(0.05f)
+            sideEnv[i] = 0.14f
+        }
+
+        val detectedStartMs = DjAudioAnalyzer.detectIntroVocalStartMs(midVocal, sideEnv, hopMs = hopMs)
+        assertTrue(
+            detectedStartMs in 5_400L..6_600L,
+            "Expected vocal start near 6000ms (ignoring stereo piano intro), got $detectedStartMs ms"
+        )
+
+        // Track B starting to sing immediately (1.0s) must NEVER trigger Bass Swap overlap -> forces clean Echo-Out
+        val (style, _) = DjTrackAnalyzer.chooseDynamicMixStyle(
+            mood = DjMood.PARTY,
+            intensity = DjMixIntensity.CLUB_PRO,
+            outgoingBpm = 96f,
+            incomingBpm = 96f,
+            trackIndex = 0,
+            outgoingKey = "8A",
+            incomingKey = "8A",
+            bothAnalyzed = true,
+            incomingIntroVocalMs = 1_000L
+        )
+        assertEquals(DjMixStyle.FILTER_ECHO_OUT, style)
     }
 }

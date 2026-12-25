@@ -44,7 +44,7 @@ class DjAudioAnalyzer @Inject constructor(
 ) {
     companion object {
         private const val TAG = "DjAudioAnalyzer"
-        private const val CACHE_FILENAME = "dj_audio_features_v3.json"
+        private const val CACHE_FILENAME = "dj_audio_features_v4.json"
         private const val MAX_CACHE_ENTRIES = 600
         internal const val ENVELOPE_HOP_MS = 20 // 50 Hz onset envelope
         private const val CORE_WINDOW_SEC = 24
@@ -57,13 +57,116 @@ class DjAudioAnalyzer @Inject constructor(
         private val KS_MINOR = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
 
         /**
-         * Computes a safe linear auto-gain multiplier so tracks of different mastering loudness
-         * blend smoothly at equal club volume without sudden jumps or clipping.
+         * Computes a safe linear auto-gain multiplier toward -13.5 dBFS (-4.5 dB to +3.5 dB)
+         * so songs of different mastering loudness play evenly in the car without volume jumps.
          */
         fun computeAutoGainLinear(loudnessDb: Float): Float {
             if (!loudnessDb.isFinite() || loudnessDb < -45f || loudnessDb > 0f) return 1.0f
-            val diffDb = (TARGET_CLUB_LOUDNESS_DB - loudnessDb).coerceIn(-5.5f, 4.5f)
-            return 10.0.pow(diffDb / 20.0).toFloat().coerceIn(0.55f, 1.35f)
+            val diffDb = (TARGET_CLUB_LOUDNESS_DB - loudnessDb).coerceIn(-4.5f, 3.5f)
+            return 10.0.pow(diffDb / 20.0).toFloat().coerceIn(0.60f, 1.35f)
+        }
+
+        /**
+         * Anti-false-positive Intro Vocal Activity Detector (VAD):
+         * Detects when lead singing actually starts in a track's intro by requiring BOTH:
+         *  1. Centered vocal-band energy (Mid 350–3000 Hz dominating stereo Side instruments like piano/synths).
+         *  2. Syllabic temporal modulation (3–8 Hz energy variance, filtering out sustained pads/drones).
+         * Returns milliseconds from track start where vocals begin (0..22000ms).
+         */
+        internal fun detectIntroVocalStartMs(
+            midVocalEnv: FloatArray,
+            sideEnv: FloatArray,
+            hopMs: Int = ENVELOPE_HOP_MS
+        ): Long {
+            val n = min(midVocalEnv.size, sideEnv.size)
+            if (n < 35) return 0L
+            val peakMid = midVocalEnv.maxOrNull() ?: return 0L
+            if (peakMid <= 1e-5f) return (n * hopMs).toLong().coerceAtMost(14_000L)
+
+            val winFrames = (800 / hopMs).coerceAtLeast(15) // 0.8s syllable window
+            val minVocalEnergy = peakMid * 0.28f
+
+            for (start in 0 until (n - winFrames) step 4) {
+                var sumMid = 0.0
+                var sumSide = 0.0
+                for (j in 0 until winFrames) {
+                    sumMid += midVocalEnv[start + j]
+                    sumSide += sideEnv[start + j]
+                }
+                val meanMid = sumMid / winFrames
+                val meanSide = sumSide / winFrames
+
+                // Reject stereo-wide instrumental intros (pianos/guitars/synths live strongly in Side)
+                if (meanMid < minVocalEnergy || meanMid < meanSide * 0.85) continue
+
+                // Measure syllabic modulation (coefficient of variation in vocal band)
+                var varAcc = 0.0
+                for (j in 0 until winFrames) {
+                    val d = midVocalEnv[start + j] - meanMid
+                    varAcc += d * d
+                }
+                val stdMid = sqrt(varAcc / winFrames)
+                val cv = if (meanMid > 1e-6) stdMid / meanMid else 0.0
+                if (cv >= 0.14) {
+                    // Pinpoint the exact frame inside the window where centered vocal rises above Side
+                    var exactFrame = start
+                    for (j in 0 until winFrames) {
+                        val f = start + j
+                        if (midVocalEnv[f] >= minVocalEnergy && midVocalEnv[f] >= sideEnv[f] * 0.95f) {
+                            exactFrame = f
+                            break
+                        }
+                    }
+                    return (exactFrame * hopMs).toLong().coerceIn(0L, 22_000L)
+                }
+            }
+            return (n * hopMs).toLong().coerceAtMost(14_000L)
+        }
+
+        /**
+         * Detects when lead singing finishes in the outro window so the DJ starts mixing cleanly
+         * AFTER the last vocal phrase ends.
+         */
+        internal fun detectOutroVocalEndMs(
+            midVocalEnv: FloatArray,
+            sideEnv: FloatArray,
+            outroWindowStartMs: Long,
+            songDurationMs: Long,
+            hopMs: Int = ENVELOPE_HOP_MS
+        ): Long {
+            val fallback = (songDurationMs - 9_000L).coerceAtLeast(songDurationMs / 2L)
+            val n = min(midVocalEnv.size, sideEnv.size)
+            if (n < 35) return fallback
+            val peakMid = midVocalEnv.maxOrNull() ?: return fallback
+            if (peakMid <= 1e-5f) return fallback
+
+            val winFrames = (800 / hopMs).coerceAtLeast(15)
+            val minVocalEnergy = peakMid * 0.28f
+
+            for (start in (n - winFrames - 1) downTo 0 step 4) {
+                var sumMid = 0.0
+                var sumSide = 0.0
+                for (j in 0 until winFrames) {
+                    sumMid += midVocalEnv[start + j]
+                    sumSide += sideEnv[start + j]
+                }
+                val meanMid = sumMid / winFrames
+                val meanSide = sumSide / winFrames
+                if (meanMid < minVocalEnergy || meanMid < meanSide * 0.85) continue
+
+                var varAcc = 0.0
+                for (j in 0 until winFrames) {
+                    val d = midVocalEnv[start + j] - meanMid
+                    varAcc += d * d
+                }
+                val stdMid = sqrt(varAcc / winFrames)
+                val cv = if (meanMid > 1e-6) stdMid / meanMid else 0.0
+                if (cv >= 0.14) {
+                    val endMs = outroWindowStartMs + ((start + winFrames) * hopMs).toLong()
+                    return endMs.coerceIn((songDurationMs * 65L) / 100L, (songDurationMs - 2_000L).coerceAtLeast(10_000L))
+                }
+            }
+            return fallback
         }
 
         /**
@@ -278,30 +381,22 @@ class DjAudioAnalyzer @Inject constructor(
             songDurationMs: Long,
             hopMs: Int = ENVELOPE_HOP_MS
         ): Long {
-            if (introEnvelope.size < 20 || songDurationMs < 60_000L) return 0L
+            if (introEnvelope.size < 20 || songDurationMs < 45_000L) return 0L
             val maxEnergy = introEnvelope.maxOrNull() ?: return 0L
             if (maxEnergy <= 1e-5f) return 0L
 
-            val window = (600 / hopMs).coerceAtLeast(4)
-            val threshold = maxEnergy * 0.44f
-            var grooveFrame = 0
-            for (i in 0 until (introEnvelope.size - window)) {
-                var sum = 0f
-                for (j in 0 until window) sum += introEnvelope[i + j]
-                if (sum / window >= threshold) {
-                    grooveFrame = i
+            // ONLY trim dead silence at the very beginning (max 3.5s) — NEVER jump into singing!
+            val silenceThreshold = maxEnergy * 0.08f
+            var firstAudioFrame = 0
+            for (i in introEnvelope.indices) {
+                if (introEnvelope[i] >= silenceThreshold) {
+                    firstAudioFrame = i
                     break
                 }
             }
 
-            val rawCueMs = (grooveFrame * hopMs).toLong()
-            val maxAllowedCue = min(22_000L, (songDurationMs * 22L) / 100L)
-            val boundedMs = rawCueMs.coerceIn(0L, maxAllowedCue)
-            if (boundedMs < 1_500L) return 0L
-
-            val beatMs = (60_000.0 / bpm.coerceIn(60f, 180f)).toLong().coerceAtLeast(250L)
-            val beatsFromPhase = ((boundedMs - beatPhaseMs).toDouble() / beatMs).roundToInt().coerceAtLeast(0)
-            return (beatPhaseMs + beatsFromPhase * beatMs).coerceIn(0L, maxAllowedCue)
+            val rawCueMs = (firstAudioFrame * hopMs).toLong()
+            return if (rawCueMs < 450L) 0L else rawCueMs.coerceIn(0L, 3_500L)
         }
 
         /**
@@ -353,16 +448,19 @@ class DjAudioAnalyzer @Inject constructor(
                 lastEnergeticIdx--
             }
             val musicalEndMs = outroWindowStartMs + (lastEnergeticIdx * hopMs).toLong()
-            val targetOutro = musicalEndMs - 15_000L
+            // Trigger smoothly ~8.5s before actual musical end (true outro, never mid-chorus)
+            val targetOutro = musicalEndMs - 8_500L
             return targetOutro.coerceIn(
-                (songDurationMs * 60L) / 100L,
-                (songDurationMs - 6_000L).coerceAtLeast(10_000L)
+                (songDurationMs * 78L) / 100L,
+                (songDurationMs - 4_500L).coerceAtLeast(10_000L)
             )
         }
     }
 
     private data class DecodedWindow(
         val envelope: FloatArray,
+        val midVocalEnvelope: FloatArray,
+        val sideEnvelope: FloatArray,
         val loudnessDb: Float,
         val camelotKey: String?
     )
@@ -408,7 +506,12 @@ class DjAudioAnalyzer @Inject constructor(
         val cueInMs = if (intro != null) {
             findSmartCueInMs(intro.envelope, bpm, globalPhaseMs, durationMs)
         } else {
-            if (durationMs > 120_000L) 6_000L else 0L
+            0L
+        }
+        val introVocalStartMs = if (intro != null) {
+            detectIntroVocalStartMs(intro.midVocalEnvelope, intro.sideEnvelope)
+        } else {
+            0L
         }
 
         val outroWinStartMs = (durationMs - OUTRO_WINDOW_SEC * 1000L).coerceAtLeast(0L)
@@ -416,7 +519,12 @@ class DjAudioAnalyzer @Inject constructor(
         val outroStartMs = if (outro != null) {
             findOutroStartMs(outro.envelope, outroWinStartMs, durationMs)
         } else {
-            (durationMs - 15_000L).coerceAtLeast(durationMs / 2L)
+            (durationMs - 9_000L).coerceAtLeast(durationMs / 2L)
+        }
+        val outroVocalEndMs = if (outro != null) {
+            detectOutroVocalEndMs(outro.midVocalEnvelope, outro.sideEnvelope, outroWinStartMs, durationMs)
+        } else {
+            (durationMs - 8_500L).coerceAtLeast(durationMs / 2L)
         }
 
         val avgEnergy = if (core.envelope.isNotEmpty()) {
@@ -435,6 +543,8 @@ class DjAudioAnalyzer @Inject constructor(
             dropCueInMs = cueInMs,
             peakDropMs = peakDropMs,
             outroStartMs = outroStartMs,
+            introVocalStartMs = introVocalStartMs,
+            outroVocalEndMs = outroVocalEndMs,
             averageEnergy = avgEnergy,
             camelotKey = core.camelotKey,
             loudnessDb = core.loudnessDb
@@ -488,6 +598,8 @@ class DjAudioAnalyzer @Inject constructor(
             val endUs = startUs + durationSec * 1_000_000L
             val targetFrames = (durationSec * 1000) / ENVELOPE_HOP_MS
             val envelope = ArrayList<Float>(targetFrames + 16)
+            val midVocalEnvelope = ArrayList<Float>(targetFrames + 16)
+            val sideEnvelope = ArrayList<Float>(targetFrames + 16)
 
             // Collect compact downsampled mono PCM (~11 kHz) for fast Goertzel Chromagram key detection
             val keyBufferLimit = 36_000
@@ -498,12 +610,19 @@ class DjAudioAnalyzer @Inject constructor(
 
             var samplesPerHop = (sampleRate * ENVELOPE_HOP_MS / 1000).coerceAtLeast(128)
             var hopSumSq = 0.0
+            var hopMidVocalSq = 0.0
+            var hopSideSq = 0.0
             var hopCount = 0
             var fullSumSq = 0.0
             var fullCount = 0L
 
             var lpState = 0f
             var lpAlpha = (2.0 * PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
+            // Simple 1-pole vocal band-pass on Mid channel (350 Hz .. 3000 Hz) for VAD
+            var vLp3000 = 0f
+            var vLp350 = 0f
+            var vAlphaHigh = (2.0 * PI * 3000.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.05f, 0.75f)
+            var vAlphaLow = (2.0 * PI * 350.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.40f)
 
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
@@ -537,6 +656,8 @@ class DjAudioAnalyzer @Inject constructor(
                             samplesPerHop = (sampleRate * ENVELOPE_HOP_MS / 1000).coerceAtLeast(128)
                             decimateStride = (sampleRate / 11_025).coerceAtLeast(1)
                             lpAlpha = (2.0 * PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
+                            vAlphaHigh = (2.0 * PI * 3000.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.05f, 0.75f)
+                            vAlphaLow = (2.0 * PI * 350.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.40f)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
@@ -551,11 +672,17 @@ class DjAudioAnalyzer @Inject constructor(
                             val totalShorts = shortBuf.remaining()
                             var idx = 0
                             while (idx + channelCount <= totalShorts) {
-                                var mono = 0f
-                                for (c in 0 until channelCount) {
-                                    mono += shortBuf.get(idx + c) / 32768f
+                                val mono: Float
+                                val side: Float
+                                if (channelCount >= 2) {
+                                    val l = shortBuf.get(idx) / 32768f
+                                    val r = shortBuf.get(idx + 1) / 32768f
+                                    mono = (l + r) * 0.5f
+                                    side = (l - r) * 0.5f
+                                } else {
+                                    mono = shortBuf.get(idx) / 32768f
+                                    side = 0f
                                 }
-                                mono /= channelCount
                                 fullSumSq += mono * mono
                                 fullCount++
 
@@ -566,13 +693,24 @@ class DjAudioAnalyzer @Inject constructor(
                                     decimateCounter++
                                 }
 
+                                // Vocal-band (350–3000 Hz) on Mid channel vs Side energy for VAD
+                                vLp3000 += vAlphaHigh * (mono - vLp3000)
+                                vLp350 += vAlphaLow * (mono - vLp350)
+                                val midVocal = vLp3000 - vLp350
+                                hopMidVocalSq += midVocal * midVocal
+                                hopSideSq += side * side
+
                                 lpState += lpAlpha * (mono - lpState)
                                 val weighted = lpState * 0.75f + mono * 0.25f
                                 hopSumSq += weighted * weighted
                                 hopCount++
                                 if (hopCount >= samplesPerHop) {
                                     envelope.add(sqrt(hopSumSq / hopCount).toFloat())
+                                    midVocalEnvelope.add(sqrt(hopMidVocalSq / hopCount).toFloat())
+                                    sideEnvelope.add(sqrt(hopSideSq / hopCount).toFloat())
                                     hopSumSq = 0.0
+                                    hopMidVocalSq = 0.0
+                                    hopSideSq = 0.0
                                     hopCount = 0
                                 }
                                 idx += channelCount
@@ -605,6 +743,8 @@ class DjAudioAnalyzer @Inject constructor(
 
             return DecodedWindow(
                 envelope = envelope.toFloatArray(),
+                midVocalEnvelope = midVocalEnvelope.toFloatArray(),
+                sideEnvelope = sideEnvelope.toFloatArray(),
                 loudnessDb = loudnessDb,
                 camelotKey = camelotKey
             )
@@ -619,6 +759,14 @@ class DjAudioAnalyzer @Inject constructor(
         if (diskLoaded) return
         synchronized(this) {
             if (diskLoaded) return
+            // Clean up legacy cache versions so every song re-analyzes with the new VAD & Auto-Gain
+            listOf(
+                "dj_audio_features_v1.json",
+                "dj_audio_features_v2.json",
+                "dj_audio_features_v3.json"
+            ).forEach { legacy ->
+                runCatching { File(context.cacheDir, legacy).takeIf { it.exists() }?.delete() }
+            }
             val file = File(context.cacheDir, CACHE_FILENAME)
             if (file.exists()) {
                 runCatching {

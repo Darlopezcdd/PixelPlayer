@@ -185,6 +185,8 @@ data class DjAudioFeatures(
     val dropCueInMs: Long,
     val peakDropMs: Long = 0L,
     val outroStartMs: Long,
+    val introVocalStartMs: Long = 8_000L,
+    val outroVocalEndMs: Long = 0L,
     val averageEnergy: Float,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f
@@ -199,6 +201,8 @@ data class DjTrackProfile(
     val suggestedCueInMs: Long,
     val suggestedPeakDropMs: Long = 0L,
     val suggestedOutroLeadMs: Long,
+    val introVocalStartMs: Long = 8_000L,
+    val outroVocalEndMs: Long = 0L,
     val beatPhaseMs: Long = 0L,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f,
@@ -218,7 +222,9 @@ data class DjSetItem(
     val wowFactor: String? = null,
     val djComment: String? = null,
     val beatPhaseMs: Long = 0L,
-    val outroLeadMs: Long = 15_000L,
+    val outroLeadMs: Long = 10_000L,
+    val introVocalStartMs: Long = 8_000L,
+    val outroVocalEndMs: Long = 0L,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f,
     val isAudioAnalyzed: Boolean = false

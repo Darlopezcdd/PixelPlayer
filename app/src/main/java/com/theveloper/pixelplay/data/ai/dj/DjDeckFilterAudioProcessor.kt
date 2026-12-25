@@ -29,13 +29,13 @@ import kotlin.math.tanh
 class DjDeckFilterAudioProcessor : AudioProcessor {
 
     companion object {
-        private const val LOW_SHELF_HZ = 210.0
-        private const val SUB_KILL_HPF_HZ = 230.0
+        private const val LOW_SHELF_HZ = 150.0
+        private const val SUB_KILL_HPF_HZ = 155.0
         private const val MID_PEAK_HZ = 1150.0
         private const val MID_PEAK_Q = 0.80
         private const val VOCAL_PRESENCE_HZ = 2300.0
         private const val HIGH_SHELF_HZ = 5000.0
-        private const val SHELF_SLOPE = 0.88
+        private const val SHELF_SLOPE = 0.85
         private const val MAX_ECHO_SECONDS = 1.0f
         private const val MAX_LOOP_SECONDS = 1.0f
         private val NATIVE_ORDER: ByteOrder = ByteOrder.nativeOrder()
@@ -120,8 +120,9 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
     private var revBuf2: Array<FloatArray> = emptyArray(); private var revIdx2: Int = 0
     private var revBuf3: Array<FloatArray> = emptyArray(); private var revIdx3: Int = 0
 
-    // Wide Stereo BPM Echo Out delay line
+    // Wide Stereo BPM Echo Out delay line with warm analog low-pass damping
     private var echoBuf: Array<FloatArray> = emptyArray()
+    private var echoLpState: FloatArray = FloatArray(0)
     private var echoWriteIdx: Int = 0
     private var echoBufLen: Int = 0
 
@@ -227,14 +228,15 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
 
         val fx = when {
             colorFilterAmount > 0.02f -> {
-                val cutoff = (45.0 * (4800.0 / 45.0).pow(colorFilterAmount.toDouble())).coerceAtMost(sr * 0.42)
-                computeHighPass(cutoff, sr.toDouble(), q = 1.95)
+                // Smooth musical Butterworth HPF sweep: 40 Hz -> 1800 Hz (Q = 0.85, zero harsh whistle)
+                val cutoff = (40.0 * (1800.0 / 40.0).pow(colorFilterAmount.toDouble())).coerceAtMost(sr * 0.40)
+                computeHighPass(cutoff, sr.toDouble(), q = 0.85)
             }
             colorFilterAmount < -0.02f -> {
                 val amt = abs(colorFilterAmount).toDouble()
                 val maxFreq = (sr * 0.42).coerceAtMost(16000.0)
-                val cutoff = (maxFreq * (240.0 / maxFreq).pow(amt)).coerceAtLeast(210.0)
-                computeLowPass(cutoff, sr.toDouble(), q = 1.55)
+                val cutoff = (maxFreq * (320.0 / maxFreq).pow(amt)).coerceAtLeast(260.0)
+                computeLowPass(cutoff, sr.toDouble(), q = 0.85)
             }
             else -> null
         }
@@ -330,6 +332,7 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
 
         echoBufLen = (sr * MAX_ECHO_SECONDS).toInt().coerceAtLeast(1024)
         echoBuf = Array(ch) { FloatArray(echoBufLen) }
+        echoLpState = FloatArray(ch)
         echoWriteIdx = 0
 
         rebuildSnapshot()
@@ -483,25 +486,32 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
                 }
             }
 
-            // 6. BPM-Synced Wide Stereo Ping-Pong Dub Echo Out
+            // 6. Warm Analog Low-Passed Stereo Echo Out (each repeat gets softer & warmer)
             if (hasEcho) {
                 val readL = (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen
                 val readR = (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen
-                val dryGain = 1f - s.echoWet * 0.42f
+                val dryGain = 1f - s.echoWet * 0.35f
+                val lpAlpha = 0.24f // Warm ~2.2 kHz roll-off in echo feedback
                 if (channels == 2) {
                     val l = sampleScratch[0]
                     val r = sampleScratch[1]
                     val dL = echoBuf[0][readL]
                     val dR = echoBuf[1][readR]
-                    echoBuf[0][echoWriteIdx] = (l + dR * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                    echoBuf[1][echoWriteIdx] = (r + dL * s.echoFeedback).coerceIn(-1.2f, 1.2f)
+                    val fbL = (l + dR * s.echoFeedback).coerceIn(-1.1f, 1.1f)
+                    val fbR = (r + dL * s.echoFeedback).coerceIn(-1.1f, 1.1f)
+                    echoLpState[0] += lpAlpha * (fbL - echoLpState[0])
+                    echoLpState[1] += lpAlpha * (fbR - echoLpState[1])
+                    echoBuf[0][echoWriteIdx] = echoLpState[0]
+                    echoBuf[1][echoWriteIdx] = echoLpState[1]
                     sampleScratch[0] = l * dryGain + dL * s.echoWet
                     sampleScratch[1] = r * dryGain + dR * s.echoWet
                 } else {
                     for (ch in 0 until channels) {
                         val y = sampleScratch[ch]
                         val delayed = echoBuf[ch][readL]
-                        echoBuf[ch][echoWriteIdx] = (y + delayed * s.echoFeedback).coerceIn(-1.2f, 1.2f)
+                        val fb = (y + delayed * s.echoFeedback).coerceIn(-1.1f, 1.1f)
+                        echoLpState[ch] += lpAlpha * (fb - echoLpState[ch])
+                        echoBuf[ch][echoWriteIdx] = echoLpState[ch]
                         sampleScratch[ch] = y * dryGain + delayed * s.echoWet
                     }
                 }
@@ -616,6 +626,7 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
 
     private fun clearDelayBuffers() {
         for (buf in echoBuf) buf.fill(0f)
+        echoLpState.fill(0f)
         for (buf in revBuf1) buf.fill(0f)
         for (buf in revBuf2) buf.fill(0f)
         for (buf in revBuf3) buf.fill(0f)

@@ -77,13 +77,13 @@ object DjTrackAnalyzer {
             else -> (1f - energy).coerceIn(0.1f, 0.8f)
         }
 
-        val introSkipMs = audioFeatures?.dropCueInMs ?: if (song.duration > 120_000L) 10_000L else 0L
+        val introSkipMs = audioFeatures?.dropCueInMs?.coerceIn(0L, 3_500L) ?: 0L
         val peakDropMs = audioFeatures?.peakDropMs?.takeIf { it > 0L }
             ?: (song.duration * 26L / 100L).coerceIn(12_000L, 48_000L)
         val outroLeadMs = if (audioFeatures != null) {
-            (song.duration - audioFeatures.outroStartMs).coerceIn(8_000L, 26_000L)
+            (song.duration - audioFeatures.outroStartMs).coerceIn(5_000L, 12_000L)
         } else {
-            if (song.duration > 90_000L) 16_000L else 8_000L
+            if (song.duration > 90_000L) 8_500L else 5_000L
         }
 
         return DjTrackProfile(
@@ -94,6 +94,8 @@ object DjTrackAnalyzer {
             suggestedCueInMs = introSkipMs,
             suggestedPeakDropMs = peakDropMs,
             suggestedOutroLeadMs = outroLeadMs,
+            introVocalStartMs = audioFeatures?.introVocalStartMs ?: 0L,
+            outroVocalEndMs = audioFeatures?.outroVocalEndMs ?: (song.duration - outroLeadMs).coerceAtLeast(0L),
             beatPhaseMs = audioFeatures?.beatPhaseMs ?: 0L,
             camelotKey = audioFeatures?.camelotKey,
             loudnessDb = audioFeatures?.loudnessDb ?: -13.5f,
@@ -124,13 +126,11 @@ object DjTrackAnalyzer {
     }
 
     fun defaultStemPlanFor(style: DjMixStyle): String = when (style) {
-        DjMixStyle.ACAPELLA_DROP -> "Solo Vocal Track A + Drop/Base Track B"
-        DjMixStyle.FAKEOUT_DROP -> "Build-Up + Riser Track A → Drop Sorpresa Track B"
-        DjMixStyle.LOOP_PITCH_DROP -> "Loop Roll 1/2→1/4→1/8 Track A → Drop Track B"
-        DjMixStyle.MASHUP_BLEND -> "Mid/Side Vocal A sobre Base Estéreo B"
-        DjMixStyle.FILTER_ECHO_OUT -> "HPF + Reverb Wash + Echo Out A → Base B"
-        DjMixStyle.BASS_SWAP -> "3-Band Isolator + Bass Swap en Compás 3"
-        DjMixStyle.SMOOTH_FADE -> "Respiro emocional / transición limpia"
+        DjMixStyle.BASS_SWAP, DjMixStyle.MASHUP_BLEND, DjMixStyle.ACAPELLA_DROP ->
+            "Beatmatch limpio (outro → intro) con Bass Swap suave"
+        DjMixStyle.FILTER_ECHO_OUT, DjMixStyle.FAKEOUT_DROP, DjMixStyle.LOOP_PITCH_DROP ->
+            "Warm Echo-Out limpio → entrada directa al golpe 1"
+        DjMixStyle.SMOOTH_FADE -> "Fundido suave respetando letra e intro"
     }
 
     fun chooseDynamicMixStyle(
@@ -138,58 +138,33 @@ object DjTrackAnalyzer {
         intensity: DjMixIntensity,
         outgoingBpm: Float,
         incomingBpm: Float,
-        trackIndex: Int,
+        @Suppress("UNUSED_PARAMETER") trackIndex: Int,
         outgoingKey: String? = null,
-        incomingKey: String? = null
+        incomingKey: String? = null,
+        bothAnalyzed: Boolean = true,
+        incomingIntroVocalMs: Long = 8_000L
     ): Pair<DjMixStyle, Int> {
         if (mood == DjMood.SAD || intensity == DjMixIntensity.GENTLE) {
-            return if (trackIndex % 3 == 0) {
-                DjMixStyle.FILTER_ECHO_OUT to 9_500
-            } else {
-                DjMixStyle.SMOOTH_FADE to 9_000
-            }
+            return DjMixStyle.SMOOTH_FADE to 5_000
         }
 
-        val bpmDelta = abs(outgoingBpm - incomingBpm)
-        val tempoClose = bpmDelta <= 12f || abs(outgoingBpm * 2f - incomingBpm) <= 14f
+        // Strict musical & vocal gating:
+        // 1. Real BPMs must genuinely match within ±6% (or exact half/double time).
+        // 2. Camelot keys must not clash.
+        // 3. Incoming track must have a real vocal-free intro (>= 3.5s) — NEVER stack over singing!
+        val ratio = computeBeatmatchRatio(outgoingBpm, incomingBpm)
+        val tempoClose = abs(ratio - 1.0f) <= 0.06f &&
+            (abs(outgoingBpm - incomingBpm) <= 8f || abs(outgoingBpm * 2f - incomingBpm) <= 10f || abs(outgoingBpm - incomingBpm * 2f) <= 10f)
         val harmonicScore = CamelotWheel.compatibilityScore(outgoingKey, incomingKey)
-        val harmonicClash = outgoingKey != null && incomingKey != null && harmonicScore < 0.45f
+        val harmonicOk = outgoingKey == null || incomingKey == null || harmonicScore >= 0.65f
+        val hasInstrumentalIntro = incomingIntroVocalMs >= 3_500L
 
-        // On harsh key clash or huge BPM jump: unleash Fake-Out Drop or Loop Roll!
-        if (harmonicClash || bpmDelta > 18f) {
-            return when (trackIndex % 3) {
-                0 -> DjMixStyle.FAKEOUT_DROP to 8_000
-                1 -> DjMixStyle.LOOP_PITCH_DROP to 7_500
-                else -> DjMixStyle.FILTER_ECHO_OUT to 9_500
-            }
-        }
-
-        return when (intensity) {
-            DjMixIntensity.LONG_MASHUPS -> when (trackIndex % 5) {
-                0 -> DjMixStyle.ACAPELLA_DROP to 16_000
-                1 -> DjMixStyle.MASHUP_BLEND to 16_000
-                2 -> DjMixStyle.LOOP_PITCH_DROP to 8_000
-                3 -> DjMixStyle.ACAPELLA_DROP to 15_500
-                else -> DjMixStyle.FAKEOUT_DROP to 8_500
-            }
-            DjMixIntensity.CLUB_PRO -> when (mood) {
-                DjMood.PARTY -> when (trackIndex % 6) {
-                    0 -> if (tempoClose) DjMixStyle.ACAPELLA_DROP to 15_500 else DjMixStyle.FAKEOUT_DROP to 8_000
-                    1 -> DjMixStyle.LOOP_PITCH_DROP to 8_000
-                    2 -> if (tempoClose) DjMixStyle.MASHUP_BLEND to 15_000 else DjMixStyle.FILTER_ECHO_OUT to 10_000
-                    3 -> DjMixStyle.FAKEOUT_DROP to 8_000
-                    4 -> DjMixStyle.BASS_SWAP to 10_500
-                    else -> DjMixStyle.FILTER_ECHO_OUT to 10_000
-                }
-                DjMood.CHILL -> when (trackIndex % 4) {
-                    0 -> DjMixStyle.MASHUP_BLEND to 14_500
-                    1 -> DjMixStyle.FILTER_ECHO_OUT to 10_500
-                    2 -> DjMixStyle.ACAPELLA_DROP to 14_500
-                    else -> DjMixStyle.BASS_SWAP to 10_500
-                }
-                DjMood.SAD -> DjMixStyle.SMOOTH_FADE to 9_000
-            }
-            DjMixIntensity.GENTLE -> DjMixStyle.SMOOTH_FADE to 9_000
+        return if (bothAnalyzed && tempoClose && harmonicOk && hasInstrumentalIntro) {
+            val safeBlendMs = incomingIntroVocalMs.coerceIn(5_500L, 8_200L).toInt()
+            DjMixStyle.BASS_SWAP to safeBlendMs
+        } else {
+            val twoBarMs = DjMixAutomation.computeTwoBarEchoDurationMs(outgoingBpm).toInt()
+            DjMixStyle.FILTER_ECHO_OUT to twoBarMs
         }
     }
 
@@ -292,7 +267,9 @@ object DjTrackAnalyzer {
                 incomingBpm = profile.estimatedBpm,
                 trackIndex = idx,
                 outgoingKey = prevKey,
-                incomingKey = profile.camelotKey
+                incomingKey = profile.camelotKey,
+                bothAnalyzed = (prevProfile?.isAudioAnalyzed == true) && profile.isAudioAnalyzed,
+                incomingIntroVocalMs = profile.introVocalStartMs
             )
             val phase = DjEnergyPhase.forTrackPosition(idx, mood)
             val cueIn = when (mood) {
@@ -312,6 +289,8 @@ object DjTrackAnalyzer {
                 djComment = null,
                 beatPhaseMs = profile.beatPhaseMs,
                 outroLeadMs = profile.suggestedOutroLeadMs,
+                introVocalStartMs = profile.introVocalStartMs,
+                outroVocalEndMs = profile.outroVocalEndMs,
                 camelotKey = profile.camelotKey,
                 loudnessDb = profile.loudnessDb,
                 isAudioAnalyzed = profile.isAudioAnalyzed

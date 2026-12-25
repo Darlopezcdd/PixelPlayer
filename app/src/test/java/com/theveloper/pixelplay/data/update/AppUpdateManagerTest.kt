@@ -1,5 +1,6 @@
 package com.theveloper.pixelplay.data.update
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -40,5 +41,26 @@ class AppUpdateManagerTest {
         assertFalse(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = false, tagName = "v1.4.0-beta.1", includeBetas = false))
         assertTrue(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = false, tagName = "v1.4.0-JOSELITO-CTM", includeBetas = false))
         assertTrue(AppUpdateManager.shouldIncludeRelease(isDraft = false, isPrerelease = true, tagName = "v1.4.0-beta.1", includeBetas = true))
+    }
+
+    @Test
+    fun `parseAtomReleaseEntries extracts tags cleanly as HTTP 403 fallback`() {
+        val sampleAtom = """
+            <feed>
+              <entry>
+                <title>PixelPlayer v1.6.0-beta.5-JOSELITO-CTM</title>
+                <link rel="alternate" type="text/html" href="https://github.com/Darlopezcdd/PixelPlayer/releases/tag/v1.6.0-beta.5-JOSELITO-CTM"/>
+              </entry>
+              <entry>
+                <title>PixelPlayer v1.3.3-JOSELITO-CTM</title>
+                <link rel="alternate" type="text/html" href="https://github.com/Darlopezcdd/PixelPlayer/releases/tag/v1.3.3-JOSELITO-CTM"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val entries = AppUpdateManager.parseAtomReleaseEntries(sampleAtom)
+        assertEquals(2, entries.size)
+        assertEquals("v1.6.0-beta.5-JOSELITO-CTM", entries[0].first)
+        assertEquals("v1.3.3-JOSELITO-CTM", entries[1].first)
     }
 }

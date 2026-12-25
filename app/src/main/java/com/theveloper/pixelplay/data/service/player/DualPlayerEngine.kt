@@ -789,6 +789,24 @@ class DualPlayerEngine @Inject constructor(
 
     fun isDjSessionActive(): Boolean = djSessionActive
 
+    /**
+     * Reads the live in-process playback position directly from the active ExoPlayer deck
+     * matching [mediaId] (Player A or incoming Player B during a DJ/crossfade mix).
+     * Works around Media3's MediaController IPC clock staying stuck at 0 after MediaSession.setPlayer().
+     */
+    fun getLivePositionForMediaId(mediaId: String?): Long? {
+        if (mediaId.isNullOrBlank()) return null
+        if (::playerA.isInitialized && playerA.currentMediaItem?.mediaId == mediaId) {
+            return playerA.currentPosition.coerceAtLeast(0L)
+        }
+        playerB?.let { aux ->
+            if (aux.currentMediaItem?.mediaId == mediaId) {
+                return aux.currentPosition.coerceAtLeast(0L)
+            }
+        }
+        return null
+    }
+
     fun removeTransitionFinishedListener(listener: () -> Unit) {
         onTransitionFinishedListeners.remove(listener)
     }

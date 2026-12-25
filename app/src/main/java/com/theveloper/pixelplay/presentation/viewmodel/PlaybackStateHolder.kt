@@ -706,10 +706,12 @@ class PlaybackStateHolder @Inject constructor(
                     }
                 } else {
                      val controller = activeLocalPlayer()
-                     if (shouldSampleLocalProgress(controller)) {
+                     val isTransitioning = dualPlayerEngine.isTransitionRunning()
+                     if (shouldSampleLocalProgress(controller) || isTransitioning) {
                          val visibleSong = _stablePlayerState.value.currentSong
-                         val currentMediaId = controller.currentMediaItem?.mediaId
-                         val hasMediaMismatch = visibleSong?.id != null &&
+                         val currentMediaId = controller.currentMediaItem?.mediaId ?: visibleSong?.id
+                         val hasMediaMismatch = !isTransitioning &&
+                             visibleSong?.id != null &&
                              currentMediaId != null &&
                              visibleSong.id != currentMediaId
 
@@ -723,7 +725,13 @@ class PlaybackStateHolder @Inject constructor(
                             continue
                         }
 
-                          val currentPosition = controller.currentPosition.coerceAtLeast(0L)
+                          val targetMediaId = visibleSong?.id ?: currentMediaId
+                          val controllerPos = controller.currentPosition.coerceAtLeast(0L)
+                          val directDeckPos = dualPlayerEngine.getLivePositionForMediaId(targetMediaId)
+                          val currentPosition = when {
+                              directDeckPos != null && (directDeckPos > 0L || controllerPos == 0L) -> directDeckPos
+                              else -> controllerPos
+                          }
                           val songDurationHint = visibleSong?.duration ?: 0L
                           val duration = resolveEffectiveDuration(
                               reportedDurationMs = controller.duration,
@@ -731,7 +739,7 @@ class PlaybackStateHolder @Inject constructor(
                               currentPositionMs = currentPosition
                           )
 
-                          val resolvedPosition = resolveUiPosition(currentMediaId, currentPosition)
+                          val resolvedPosition = resolveUiPosition(targetMediaId, currentPosition)
                           if (_currentPosition.value != resolvedPosition) {
                               _currentPosition.value = resolvedPosition
                           }

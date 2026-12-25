@@ -123,18 +123,16 @@ class PersonalDjCurator @Inject constructor(
         }
 
         val prompt = """
-            ROL: Eres un DJ Profesional de élite (Tomorrowland / Boiler Room / open-format), Productor Musical y Arquitecto de Mezclas con IA en PixelPlayer.
+            ROL: Eres un DJ residente de excelente gusto musical en PixelPlayer (estilo Apple Music AutoMix / club elegante).
             REGLAS DE ORO:
             1. SOLO usa canciones del CATÁLOGO LOCAL de abajo (mismo "id" exacto). Selecciona hasta $TARGET_SET_SIZE canciones.
-            2. CURVA DE ENERGÍA: etiqueta cada track con "energyPhase": "warm_up", "build_up", "peak_time" o "cooldown".
-            3. ARMONÍA CAMELOT ('k'): prioriza misma clave, ±1, relativa A<->B o +2 Energy Boost. Si chocan en tono o BPM, usa "fakeout_drop" o "loop_pitch_drop".
+            2. COHESIÓN REAL: agrupa canciones del mismo género/vibra y BPM cercano para que el set fluya natural y SIN saltos bruscos ni canciones chocando.
+            3. ARMONÍA CAMELOT ('k'): prioriza misma clave, ±1 o relativa A<->B.
             4. $moodInstructions
-            5. $intensityGuide
-            6. $continuityHint
-            7. Valores válidos de "mixStyle": "acapella_drop", "fakeout_drop", "loop_pitch_drop", "mashup_blend", "filter_echo_out", "bass_swap", "smooth_fade".
-            8. Incluye "stemPlan" corto (ej: "Vocal A + Drop B") y "wowFactor" (máx 10 palabras en español explicando por qué rompe la pista).
-            9. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
-            {"tracks":[{"id":"...","bpm":124,"cueInSec":10,"transitionSec":15,"mixStyle":"acapella_drop","energyPhase":"peak_time","stemPlan":"Vocal A + Drop B","wowFactor":"Vocal clásica sobre drop explosivo en armonía"}]}
+            5. $continuityHint
+            6. Valores válidos de "mixStyle": "bass_swap" (solo si BPM y género son casi iguales, 7s), "filter_echo_out" (si cambia el BPM o género, 4s limpio), "smooth_fade" (baladas/triste, 5s).
+            7. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
+            {"tracks":[{"id":"...","bpm":96,"cueInSec":0,"transitionSec":7,"mixStyle":"bass_swap","energyPhase":"build_up"}]}
 
             CATÁLOGO LOCAL:
             $catalogLines
@@ -216,12 +214,10 @@ class PersonalDjCurator @Inject constructor(
                         obj.get("bpm")?.takeIf { !it.isJsonNull }?.asFloat
                             ?.takeIf { it in 55f..190f } ?: profile.estimatedBpm
                     }
-                    val maxCueInMs = (song.duration / 4L).coerceAtMost(24_000L)
-                    val cueInMs = if (profile.isAudioAnalyzed && mood != DjMood.SAD) {
-                        profile.suggestedCueInMs.coerceIn(0L, maxCueInMs)
+                    val cueInMs = if (profile.isAudioAnalyzed) {
+                        profile.suggestedCueInMs.coerceIn(0L, 3_500L)
                     } else {
-                        ((obj.get("cueInSec")?.takeIf { !it.isJsonNull }?.asLong ?: 0L) * 1000L)
-                            .coerceIn(0L, maxCueInMs)
+                        0L
                     }
                     val mixStyle = DjMixStyle.fromWire(obj.get("mixStyle")?.takeIf { !it.isJsonNull }?.asString)
                     val energyPhase = obj.get("energyPhase")?.takeIf { !it.isJsonNull }?.asString

@@ -51,6 +51,8 @@ object AppUpdateManager {
     const val GITHUB_REPO = "PixelPlayer"
     private const val RELEASES_API_URL =
         "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases"
+    private const val RELEASES_ATOM_URL =
+        "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases.atom"
     private const val PREFS_NAME = "pixelplay_ota_updater"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_DISMISSED_TAG = "dismissed_tag"
@@ -128,47 +130,11 @@ object AppUpdateManager {
         val includeBetas = isBetaProgramEnabled(context)
 
         try {
-            val request = Request.Builder()
-                .url("$RELEASES_API_URL?per_page=10")
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "PixelPlayer-Updater/$currentVersion")
-                .build()
-
-            val responseBody = httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("GitHub API HTTP ${response.code}")
-                }
-                response.body?.string().orEmpty()
-            }
+            val releaseInfo = fetchLatestReleaseFromApi(currentVersion, includeBetas)
+                ?: fetchLatestReleaseFromAtomFeed(currentVersion, includeBetas)
 
             prefs.edit().putLong(KEY_LAST_CHECK_MS, now).apply()
 
-            val releasesArray = JSONArray(responseBody)
-            if (releasesArray.length() == 0) {
-                val state = AppUpdateState.UpToDate(currentVersion)
-                _updateState.value = state
-                return@withContext state
-            }
-
-            var latestRelease: JSONObject? = null
-            for (i in 0 until releasesArray.length()) {
-                val candidate = releasesArray.getJSONObject(i)
-                val isDraft = candidate.optBoolean("draft", false)
-                val isPrerelease = candidate.optBoolean("prerelease", false)
-                val tagName = candidate.optString("tag_name", "").trim()
-                if (shouldIncludeRelease(isDraft, isPrerelease, tagName, includeBetas)) {
-                    latestRelease = candidate
-                    break
-                }
-            }
-
-            if (latestRelease == null) {
-                val state = AppUpdateState.UpToDate(currentVersion)
-                _updateState.value = state
-                return@withContext state
-            }
-
-            val releaseInfo = parseReleaseJson(latestRelease)
             if (releaseInfo == null) {
                 val state = AppUpdateState.UpToDate(currentVersion)
                 _updateState.value = state
@@ -198,6 +164,97 @@ object AppUpdateManager {
             _updateState.value = errState
             errState
         }
+    }
+
+    private fun fetchLatestReleaseFromApi(currentVersion: String, includeBetas: Boolean): ReleaseUpdateInfo? {
+        val request = Request.Builder()
+            .url("$RELEASES_API_URL?per_page=10")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "PixelPlayer-Updater/$currentVersion")
+            .build()
+
+        return runCatching {
+            val responseBody = httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Timber.tag(TAG).w("GitHub API returned HTTP ${response.code}; falling back to releases.atom")
+                    return@runCatching null
+                }
+                response.body?.string().orEmpty()
+            }
+            val releasesArray = JSONArray(responseBody)
+            for (i in 0 until releasesArray.length()) {
+                val candidate = releasesArray.getJSONObject(i)
+                val isDraft = candidate.optBoolean("draft", false)
+                val isPrerelease = candidate.optBoolean("prerelease", false)
+                val tagName = candidate.optString("tag_name", "").trim()
+                if (shouldIncludeRelease(isDraft, isPrerelease, tagName, includeBetas)) {
+                    return@runCatching parseReleaseJson(candidate)
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
+    /**
+     * Rate-limit-proof fallback using GitHub's public `releases.atom` feed (no 60/hr API limit).
+     */
+    private fun fetchLatestReleaseFromAtomFeed(currentVersion: String, includeBetas: Boolean): ReleaseUpdateInfo? {
+        val request = Request.Builder()
+            .url(RELEASES_ATOM_URL)
+            .header("User-Agent", "PixelPlayer-Updater/$currentVersion")
+            .build()
+
+        val xml = httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IllegalStateException("GitHub Releases HTTP ${response.code}")
+            }
+            response.body?.string().orEmpty()
+        }
+
+        val entries = parseAtomReleaseEntries(xml)
+        val matched = entries.firstOrNull { (tag, _) ->
+            shouldIncludeRelease(
+                isDraft = false,
+                isPrerelease = isBetaTag(tag),
+                tagName = tag,
+                includeBetas = includeBetas
+            )
+        } ?: return null
+
+        val (tagName, title) = matched
+        val preferredAbis = Build.SUPPORTED_ABIS.orEmpty()
+        val abiFileName = if (preferredAbis.any { it.contains("arm64", ignoreCase = true) } || preferredAbis.isEmpty()) {
+            "app-arm64-v8a-release.apk"
+        } else {
+            "app-armeabi-v7a-release.apk"
+        }
+        val apkUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/download/$tagName/$abiFileName"
+        val htmlUrl = "https://github.com/$GITHUB_OWNER/$GITHUB_REPO/releases/tag/$tagName"
+
+        return ReleaseUpdateInfo(
+            tagName = tagName,
+            releaseName = title.ifBlank { "PixelPlayer $tagName" },
+            releaseNotes = "Actualización OTA de PixelPlayer ($tagName).",
+            htmlUrl = htmlUrl,
+            apkDownloadUrl = apkUrl,
+            apkFileName = abiFileName,
+            apkSizeBytes = 0L,
+            expectedSha256 = null,
+            publishedAt = "",
+            isPreRelease = isBetaTag(tagName)
+        )
+    }
+
+    internal fun parseAtomReleaseEntries(atomXml: String): List<Pair<String, String>> {
+        val entryRegex = Regex("<entry>(.*?)</entry>", RegexOption.DOT_MATCHES_ALL)
+        val linkRegex = Regex("""href="[^"]*/releases/tag/([^"?]+)""")
+        val titleRegex = Regex("<title>(.*?)</title>", RegexOption.DOT_MATCHES_ALL)
+        return entryRegex.findAll(atomXml).mapNotNull { match ->
+            val block = match.groupValues[1]
+            val tag = linkRegex.find(block)?.groupValues?.getOrNull(1)?.trim() ?: return@mapNotNull null
+            val title = titleRegex.find(block)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+            tag to title
+        }.toList()
     }
 
     suspend fun downloadAndInstallUpdate(
