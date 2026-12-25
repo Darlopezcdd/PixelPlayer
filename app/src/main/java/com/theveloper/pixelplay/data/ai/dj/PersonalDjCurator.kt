@@ -17,12 +17,14 @@ data class CuratedDjSetResult(
 )
 
 /**
- * Uses PixelPlayer's configured AI provider (via [AiHandler]) as the Harmonic DJ Curator:
- * receives a rotated, non-repeating slice of ONLY local songs metadata (including real PCM BPM
- * and Camelot Key when analyzed), orders them for harmonic Camelot + BPM club flow, and chooses
- * pro transitions (`mashup_blend`, `filter_echo_out`, `bass_swap`, `drop_cut`, `smooth_fade`).
- *
- * Gracefully falls back to [DjTrackAnalyzer.buildOfflineDjSetlist] when offline or no API key is set.
+ * Elite Festival & Open-Format AI DJ Architect (Tomorrowland / Boiler Room persona).
+ * Curates strictly local songs using the 6 Golden Rules:
+ *  1. Energy Curve (Warm-Up -> Build-Up -> Peak Time -> Cooldown)
+ *  2. Camelot Wheel Harmony (same key, ±1, A<->B, +2 Energy Boost)
+ *  3. Beatmatching + Half/Double-time + Loop Roll BPM bridges
+ *  4. 8/16/32-beat Phrasing & Peak Drop cueing
+ *  5. Live Festival Mashups (Acapella sobre Drop, Fake-Out Drop, Loop Roll + Drop, Mid/Side Mashup)
+ *  6. Strict Bass Swap & Club FX (HPF, Reverb Wash, Dub Echo Out)
  */
 @Singleton
 class PersonalDjCurator @Inject constructor(
@@ -33,10 +35,6 @@ class PersonalDjCurator @Inject constructor(
         private const val MAX_CATALOG_CANDIDATES = 65
         private const val TARGET_SET_SIZE = 16
 
-        /**
-         * Selects a rotated, non-repeating candidate slice without violating TimSort's
-         * comparison contract (all jittered scores are precomputed & finite before sorting).
-         */
         internal fun selectRotatedCandidates(
             pool: List<Song>,
             profiled: Map<String, DjTrackProfile>,
@@ -104,39 +102,41 @@ class PersonalDjCurator @Inject constructor(
 
         val intensityGuide = when (intensity) {
             DjMixIntensity.LONG_MASHUPS ->
-                "ESTILO MASHUPS PRO: prioriza transiciones largas 'mashup_blend' (14-18s, Mid/Side voz sobre base) cuando BPM esté a ±11 y clave Camelot 'k' sea compatible (misma, ±1 o A<->B); si chocan en clave usa 'filter_echo_out'."
+                "MODO MASHUPS LOCOS: prioriza 'acapella_drop' (vocal A sobre drop inesperado B), 'mashup_blend' (Mid/Side 8 compases) y 'fakeout_drop' (engaño de festival). Sorprende mezclando géneros compatibles en clave Camelot 'k'."
             DjMixIntensity.CLUB_PRO ->
-                "ESTILO CLUB PRO (VirtualDJ/Pioneer): alterna 'mashup_blend' (14-16s, si BPM y clave Camelot 'k' combinan), 'filter_echo_out' (9-12s), 'bass_swap' (10-12s) y 'drop_cut' (5s) para subidas de energía."
+                "MODO FESTIVAL PRO (Tomorrowland / Boiler Room): diseña una curva de energía real (warm_up -> build_up -> peak_time -> cooldown -> peak_time). Combina 'acapella_drop', 'fakeout_drop', 'loop_pitch_drop', 'mashup_blend', 'filter_echo_out' y 'bass_swap'. NUNCA pongas transiciones aburridas seguidas."
             DjMixIntensity.GENTLE ->
-                "ESTILO SUAVE: usa 'smooth_fade' (8-10s) y 'filter_echo_out' suave, respetando las letras."
+                "MODO SUAVE: usa 'smooth_fade' y 'filter_echo_out' suave, respetando intros y letras."
         }
 
         val moodInstructions = when (mood) {
-            DjMood.PARTY -> "MODO FIESTA: reggaeton, electrónica, dance, perreo, hits bailables, subiendo la energía por olas. Usa cueInSec entre 6 y 16s para entrar directo al ritmo."
-            DjMood.SAD -> "MODO TRISTE: baladas, nostalgia, desamor, canciones lentas y emotivas. Usa cueInSec=0 siempre."
-            DjMood.CHILL -> "MODO FLOW: progresión orgánica y armónica de energía media-alta, sin cortes bruscos."
+            DjMood.PARTY -> "MODO FIESTA OPEN-FORMAT: Reggaetón, Electrónica, Tech-House, Hip-Hop, Pop, Afro-House, Clásicos bailables. Construye clímax explosivos, Fake-Out Drops y Acapellas sobre Drops."
+            DjMood.SAD -> "MODO TRISTE: baladas, nostalgia, desamor, energía emocional. Usa cueInSec=0 siempre."
+            DjMood.CHILL -> "MODO FLOW: groove hipnótico y elegante de energía progresiva con mashups armónicos."
         }
 
         val continuityHint = if (anchorBpm != null) {
             val keyHint = anchorKey?.let { " y clave Camelot cerca de $it" }.orEmpty()
-            "TANDA #$waveNumber de set infinito: engancha cerca de ${anchorBpm.toInt()} BPM$keyHint y varía artistas."
+            "TANDA #$waveNumber de set infinito: engancha desde ${anchorBpm.toInt()} BPM$keyHint y sorprende con nuevos artistas."
         } else {
-            "Sesión fresca (#${rng.nextInt(1000, 9999)}): ordena por rueda Camelot ('k') + BPM progresivo y NO repitas el mismo artista seguido."
+            "Sesión fresca (#${rng.nextInt(1000, 9999)}): NO dispares los bangers máximos en la canción 1; haz Warm-Up -> Build-Up -> Peak Time -> Respiro -> Peak Time. Nunca repitas artista seguido."
         }
 
         val prompt = """
-            Eres un DJ profesional de discoteca (VirtualDJ + Pioneer DJM) curando un set armónico en PixelPlayer.
-            Reglas estrictas:
-            1. SOLO usa canciones del catalogo LOCAL de abajo (mismo "id" exacto).
-            2. Selecciona hasta $TARGET_SET_SIZE canciones ordenadas por compatibilidad armónica (Camelot 'k') y BPM progresivo.
-            3. $moodInstructions
-            4. $intensityGuide
-            5. $continuityHint
-            6. Valores válidos de "mixStyle": "mashup_blend", "filter_echo_out", "bass_swap", "drop_cut", "smooth_fade".
-            7. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
-            {"tracks":[{"id":"...","bpm":120,"cueInSec":8,"transitionSec":15,"mixStyle":"mashup_blend"}]}
+            ROL: Eres un DJ Profesional de élite (Tomorrowland / Boiler Room / open-format), Productor Musical y Arquitecto de Mezclas con IA en PixelPlayer.
+            REGLAS DE ORO:
+            1. SOLO usa canciones del CATÁLOGO LOCAL de abajo (mismo "id" exacto). Selecciona hasta $TARGET_SET_SIZE canciones.
+            2. CURVA DE ENERGÍA: etiqueta cada track con "energyPhase": "warm_up", "build_up", "peak_time" o "cooldown".
+            3. ARMONÍA CAMELOT ('k'): prioriza misma clave, ±1, relativa A<->B o +2 Energy Boost. Si chocan en tono o BPM, usa "fakeout_drop" o "loop_pitch_drop".
+            4. $moodInstructions
+            5. $intensityGuide
+            6. $continuityHint
+            7. Valores válidos de "mixStyle": "acapella_drop", "fakeout_drop", "loop_pitch_drop", "mashup_blend", "filter_echo_out", "bass_swap", "smooth_fade".
+            8. Incluye "stemPlan" corto (ej: "Vocal A + Drop B") y "wowFactor" (máx 10 palabras en español explicando por qué rompe la pista).
+            9. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
+            {"tracks":[{"id":"...","bpm":124,"cueInSec":10,"transitionSec":15,"mixStyle":"acapella_drop","energyPhase":"peak_time","stemPlan":"Vocal A + Drop B","wowFactor":"Vocal clásica sobre drop explosivo en armonía"}]}
 
-            CATALOGO LOCAL:
+            CATÁLOGO LOCAL:
             $catalogLines
         """.trimIndent()
 
@@ -144,8 +144,8 @@ class PersonalDjCurator @Inject constructor(
             aiHandler.generateContent(
                 prompt = prompt,
                 type = AiSystemPromptType.PLAYLIST,
-                temperature = 0.85f,
-                context = "Personal AI DJ mode=${mood.name} wave=$waveNumber intensity=${intensity.name}"
+                temperature = 0.88f,
+                context = "Elite Festival AI DJ mode=${mood.name} wave=$waveNumber intensity=${intensity.name}"
             )
         }.onFailure { err ->
             Timber.tag(TAG).w(err, "Gemini DJ curation failed; falling back to local offline DJ engine")
@@ -216,7 +216,7 @@ class PersonalDjCurator @Inject constructor(
                         obj.get("bpm")?.takeIf { !it.isJsonNull }?.asFloat
                             ?.takeIf { it in 55f..190f } ?: profile.estimatedBpm
                     }
-                    val maxCueInMs = (song.duration / 4L).coerceAtMost(22_000L)
+                    val maxCueInMs = (song.duration / 4L).coerceAtMost(24_000L)
                     val cueInMs = if (profile.isAudioAnalyzed && mood != DjMood.SAD) {
                         profile.suggestedCueInMs.coerceIn(0L, maxCueInMs)
                     } else {
@@ -224,21 +224,34 @@ class PersonalDjCurator @Inject constructor(
                             .coerceIn(0L, maxCueInMs)
                     }
                     val mixStyle = DjMixStyle.fromWire(obj.get("mixStyle")?.takeIf { !it.isJsonNull }?.asString)
+                    val energyPhase = obj.get("energyPhase")?.takeIf { !it.isJsonNull }?.asString
+                        ?.let { DjEnergyPhase.fromWire(it) }
+                        ?: DjEnergyPhase.forTrackPosition(size, mood)
+                    val stemPlan = obj.get("stemPlan")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: DjTrackAnalyzer.defaultStemPlanFor(mixStyle)
+                    val wowFactor = obj.get("wowFactor")?.takeIf { !it.isJsonNull }?.asString?.trim()
+                        ?.takeIf { it.isNotBlank() }
+
                     val defaultDur = when (mixStyle) {
-                        DjMixStyle.MASHUP_BLEND -> 15_500
-                        DjMixStyle.DROP_CUT -> 5_000
+                        DjMixStyle.ACAPELLA_DROP, DjMixStyle.MASHUP_BLEND -> 15_500
+                        DjMixStyle.FAKEOUT_DROP, DjMixStyle.LOOP_PITCH_DROP -> 8_000
                         else -> mood.defaultTransitionMs
                     }
                     val transitionMs = ((obj.get("transitionSec")?.takeIf { !it.isJsonNull }?.asInt?.times(1000))
-                        ?: defaultDur).coerceIn(4_200, 18_500)
+                        ?: defaultDur).coerceIn(4_500, 18_500)
 
                     add(
                         DjSetItem(
                             song = song,
                             estimatedBpm = bpm,
                             cueInMs = if (isEmpty() && !isContinuationWave) 0L else cueInMs,
+                            peakDropMs = profile.suggestedPeakDropMs,
                             transitionDurationMs = transitionMs,
                             mixStyle = mixStyle,
+                            energyPhase = energyPhase,
+                            stemPlan = stemPlan,
+                            wowFactor = wowFactor,
                             djComment = null,
                             beatPhaseMs = profile.beatPhaseMs,
                             outroLeadMs = profile.suggestedOutroLeadMs,

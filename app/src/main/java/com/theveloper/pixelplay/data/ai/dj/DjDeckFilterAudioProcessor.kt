@@ -15,16 +15,15 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Pro Club DJ channel-strip DSP processor (per deck — Pioneer DJM / VirtualDJ architecture):
- *  1. ALWAYS active in Media3's AudioProcessingPipeline once configured (fast pass-through when flat),
- *     so live EQ kills, Color FX sweeps, Mid/Side mashups, and Echo Out take effect IMMEDIATELY mid-track!
+ * Elite Festival Club DJ channel-strip DSP processor (Tomorrowland / VirtualDJ / Pioneer DJM-900NXS2):
+ *  1. ALWAYS active in Media3's AudioProcessingPipeline once configured (fast pass-through when flat).
  *  2. 24 dB/oct Cascaded Low-End Isolator + 3-Band EQ (Low 210 Hz, Mid 1150 Hz, High 5000 Hz).
- *  3. Real-Time Mid/Side Stem Approximation:
- *       - [vocalFocus] (0..1): strips stereo Side instruments, cuts sub/kick, boosts center vocal presence.
- *       - [beatBedMode] (0..1): preserves 100% bass + 100% stereo Side groove while carving a Mid-only vocal pocket.
- *  4. Pioneer-style Color FX Resonant Filter (+1 = resonant HPF sweep 45Hz->4800Hz, -1 = LPF sweep 16kHz->240Hz).
- *  5. BPM-Synced Wide Stereo Dub Echo Out delay line.
- *  6. Smooth soft-clip saturation so stacked club decks never distort.
+ *  3. Real-Time Mid/Side Stem Separation Approximation ([vocalFocus] vs [beatBed]).
+ *  4. Real-Time Beat-Synced Loop Roll / Stutter Engine ([loopRollMs]: 1/1 -> 1/2 -> 1/4 -> 1/8 beat!).
+ *  5. Pioneer Color FX Resonant Filter (+1 HPF sweep 45Hz->4800Hz, -1 LPF sweep 16kHz->240Hz).
+ *  6. Festival Reverb Wash (3-tap prime-length stereo comb wash for pre-drop atmospheric tension).
+ *  7. Synthesized Club Riser Sweep ([riserIntensity] 0..1: resonant band-passed noise rising into the drop).
+ *  8. BPM-Synced Wide Stereo Dub Echo Out + Soft-Clip Saturation.
  */
 @UnstableApi
 class DjDeckFilterAudioProcessor : AudioProcessor {
@@ -38,6 +37,7 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         private const val HIGH_SHELF_HZ = 5000.0
         private const val SHELF_SLOPE = 0.88
         private const val MAX_ECHO_SECONDS = 1.0f
+        private const val MAX_LOOP_SECONDS = 1.0f
         private val NATIVE_ORDER: ByteOrder = ByteOrder.nativeOrder()
     }
 
@@ -52,13 +52,17 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
     private data class ChannelStripSnapshot(
         val active: Boolean,
         val low1: BiquadCoeff?,
-        val low2: BiquadCoeff?, // Second stage for true 24 dB/oct club bass kill
+        val low2: BiquadCoeff?,
         val mid: BiquadCoeff?,
         val high: BiquadCoeff?,
         val colorFx: BiquadCoeff?,
-        val midChannelNotch: BiquadCoeff?, // Mid-only vocal pocket (beatBedMode) or presence boost (vocalFocus)
+        val midChannelNotch: BiquadCoeff?,
         val sideGain: Float,
         val midGain: Float,
+        val loopRollSamples: Int, // 0 = off; > 0 = active beat stutter length in samples
+        val reverbWash: Float,    // 0..0.70
+        val riserIntensity: Float,// 0..1.0
+        val riserFilter: BiquadCoeff?,
         val echoWet: Float,
         val echoFeedback: Float,
         val echoDelaySamplesL: Int,
@@ -68,11 +72,14 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
     @Volatile private var lowGainDb: Float = 0f
     @Volatile private var midGainDb: Float = 0f
     @Volatile private var highGainDb: Float = 0f
-    @Volatile private var colorFilterAmount: Float = 0f // -1f (LPF) .. 0f .. +1f (HPF)
-    @Volatile private var vocalFocusAmount: Float = 0f // 0f .. 1f (Deck A vocal focus)
-    @Volatile private var beatBedAmount: Float = 0f // 0f .. 1f (Deck B vocal-pocket beat bed)
-    @Volatile private var echoWetMix: Float = 0f // 0f .. 0.80f
-    @Volatile private var echoFeedback: Float = 0.50f // 0f .. 0.72f
+    @Volatile private var colorFilterAmount: Float = 0f
+    @Volatile private var vocalFocusAmount: Float = 0f
+    @Volatile private var beatBedAmount: Float = 0f
+    @Volatile private var loopRollMs: Float = 0f
+    @Volatile private var reverbWashAmount: Float = 0f
+    @Volatile private var riserIntensityAmount: Float = 0f
+    @Volatile private var echoWetMix: Float = 0f
+    @Volatile private var echoFeedback: Float = 0.50f
     @Volatile private var echoDelayMs: Float = 375f
 
     @Volatile
@@ -80,6 +87,7 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         active = false,
         low1 = null, low2 = null, mid = null, high = null, colorFx = null,
         midChannelNotch = null, sideGain = 1f, midGain = 1f,
+        loopRollSamples = 0, reverbWash = 0f, riserIntensity = 0f, riserFilter = null,
         echoWet = 0f, echoFeedback = 0.50f, echoDelaySamplesL = 1, echoDelaySamplesR = 1
     )
 
@@ -87,16 +95,32 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
 
-    // Per-channel biquad states
+    // Biquad states
     private var low1Z1 = FloatArray(0); private var low1Z2 = FloatArray(0)
     private var low2Z1 = FloatArray(0); private var low2Z2 = FloatArray(0)
     private var midZ1 = FloatArray(0); private var midZ2 = FloatArray(0)
     private var highZ1 = FloatArray(0); private var highZ2 = FloatArray(0)
     private var fxZ1 = FloatArray(0); private var fxZ2 = FloatArray(0)
-    // Mid-only biquad state for stereo Mid/Side stem processing
     private var msMidZ1: Float = 0f; private var msMidZ2: Float = 0f
 
-    // Per-channel circular delay buffers for BPM-synced Wide Stereo Echo Out
+    // Riser synth state (fast xorshift PRNG + band-pass biquad)
+    private var rngState: Int = 0x51A7F03D
+    private var riserZ1: Float = 0f; private var riserZ2: Float = 0f
+
+    // Loop Roll capture ring buffer (continuously records dry audio; freezes when loopRollSamples > 0)
+    private var loopBuf: Array<FloatArray> = emptyArray()
+    private var loopBufLen: Int = 0
+    private var loopWriteIdx: Int = 0
+    private var loopFrozen: Boolean = false
+    private var loopAnchorIdx: Int = 0
+    private var loopPlayOffset: Int = 0
+
+    // 3-tap stereo Reverb Wash delay lines
+    private var revBuf1: Array<FloatArray> = emptyArray(); private var revIdx1: Int = 0
+    private var revBuf2: Array<FloatArray> = emptyArray(); private var revIdx2: Int = 0
+    private var revBuf3: Array<FloatArray> = emptyArray(); private var revIdx3: Int = 0
+
+    // Wide Stereo BPM Echo Out delay line
     private var echoBuf: Array<FloatArray> = emptyArray()
     private var echoWriteIdx: Int = 0
     private var echoBufLen: Int = 0
@@ -132,6 +156,9 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         colorFilter: Float = 0f,
         vocalFocus: Float = 0f,
         beatBed: Float = 0f,
+        loopRollMs: Float = 0f,
+        reverbWash: Float = 0f,
+        riserIntensity: Float = 0f,
         echoWet: Float = 0f,
         echoDelayMs: Float = 375f,
         echoFeedback: Float = 0.52f
@@ -142,6 +169,9 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         colorFilterAmount = colorFilter.coerceIn(-1f, 1f)
         vocalFocusAmount = vocalFocus.coerceIn(0f, 1f)
         beatBedAmount = beatBed.coerceIn(0f, 1f)
+        this.loopRollMs = loopRollMs.coerceIn(0f, 850f)
+        reverbWashAmount = reverbWash.coerceIn(0f, 0.70f)
+        riserIntensityAmount = riserIntensity.coerceIn(0f, 1f)
         echoWetMix = echoWet.coerceIn(0f, 0.80f)
         this.echoDelayMs = echoDelayMs.coerceIn(120f, 820f)
         this.echoFeedback = echoFeedback.coerceIn(0f, 0.72f)
@@ -155,10 +185,15 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         colorFilterAmount = 0f
         vocalFocusAmount = 0f
         beatBedAmount = 0f
+        loopRollMs = 0f
+        reverbWashAmount = 0f
+        riserIntensityAmount = 0f
         echoWetMix = 0f
         echoFeedback = 0.50f
+        loopFrozen = false
+        loopPlayOffset = 0
         rebuildSnapshot()
-        clearEchoBuffers()
+        clearDelayBuffers()
     }
 
     private fun rebuildSnapshot() {
@@ -167,6 +202,7 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
             strip = ChannelStripSnapshot(
                 active = false, low1 = null, low2 = null, mid = null, high = null,
                 colorFx = null, midChannelNotch = null, sideGain = 1f, midGain = 1f,
+                loopRollSamples = 0, reverbWash = 0f, riserIntensity = 0f, riserFilter = null,
                 echoWet = 0f, echoFeedback = echoFeedback, echoDelaySamplesL = 1, echoDelaySamplesR = 1
             )
             return
@@ -176,7 +212,6 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val low1 = if (abs(effectiveLowDb) >= 0.1f) {
             computeLowShelf(LOW_SHELF_HZ, sr.toDouble(), effectiveLowDb.coerceIn(-18f, 6f).toDouble())
         } else null
-        // Second cascaded stage when cutting bass heavily -> true 24 dB/oct club kill!
         val low2 = if (effectiveLowDb <= -14f) {
             val extraCut = ((effectiveLowDb + 14f) / -16f).coerceIn(0f, 1f)
             val cutoff = (90.0 + extraCut * (SUB_KILL_HPF_HZ - 90.0))
@@ -192,12 +227,10 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
 
         val fx = when {
             colorFilterAmount > 0.02f -> {
-                // Resonant Pioneer Color FX HPF sweep: 45 Hz -> 4800 Hz (Q = 1.9 for punchy sweep!)
                 val cutoff = (45.0 * (4800.0 / 45.0).pow(colorFilterAmount.toDouble())).coerceAtMost(sr * 0.42)
-                computeHighPass(cutoff, sr.toDouble(), q = 1.90)
+                computeHighPass(cutoff, sr.toDouble(), q = 1.95)
             }
             colorFilterAmount < -0.02f -> {
-                // Resonant LPF sweep: 16000 Hz -> 240 Hz
                 val amt = abs(colorFilterAmount).toDouble()
                 val maxFreq = (sr * 0.42).coerceAtMost(16000.0)
                 val cutoff = (maxFreq * (240.0 / maxFreq).pow(amt)).coerceAtLeast(210.0)
@@ -206,41 +239,38 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
             else -> null
         }
 
-        // Mid/Side live stem approximation:
-        // - vocalFocus: attenuates Side (wide instruments) down to 0.28x and boosts center vocal clarity
-        // - beatBed: keeps Side 1.12x wide + carves a -12 dB vocal notch in Mid channel ONLY
         val sideGain = when {
             vocalFocusAmount > 0.02f -> (1f - 0.72f * vocalFocusAmount).coerceIn(0.25f, 1f)
             beatBedAmount > 0.02f -> (1f + 0.12f * beatBedAmount).coerceIn(1f, 1.15f)
             else -> 1f
         }
         val midGain = when {
-            vocalFocusAmount > 0.02f -> (1f + 0.18f * vocalFocusAmount).coerceIn(1f, 1.22f)
+            vocalFocusAmount > 0.02f -> (1f + 0.20f * vocalFocusAmount).coerceIn(1f, 1.24f)
             else -> 1f
         }
         val midChannelNotch = when {
-            beatBedAmount > 0.02f -> computePeakingEq(
-                freqHz = 1250.0,
-                sampleRateHz = sr.toDouble(),
-                gainDb = (-12.5 * beatBedAmount),
-                q = 0.65
-            )
-            vocalFocusAmount > 0.02f -> computePeakingEq(
-                freqHz = VOCAL_PRESENCE_HZ,
-                sampleRateHz = sr.toDouble(),
-                gainDb = (2.8 * vocalFocusAmount),
-                q = 1.1
-            )
+            beatBedAmount > 0.02f -> computePeakingEq(1250.0, sr.toDouble(), -13.0 * beatBedAmount, 0.65)
+            vocalFocusAmount > 0.02f -> computePeakingEq(VOCAL_PRESENCE_HZ, sr.toDouble(), 3.0 * vocalFocusAmount, 1.1)
             else -> null
         }
 
+        val loopSamples = if (loopRollMs >= 30f && loopBufLen > 512) {
+            ((loopRollMs / 1000f) * sr).toInt().coerceIn(512, loopBufLen - 16)
+        } else 0
+
+        val riserFilter = if (riserIntensityAmount > 0.02f) {
+            // Sweeping resonant bandpass 340 Hz -> 7600 Hz as riser builds toward the drop!
+            val centerHz = (340.0 * (7600.0 / 340.0).pow(riserIntensityAmount.toDouble())).coerceAtMost(sr * 0.40)
+            computeBandPass(centerHz, sr.toDouble(), q = 2.6)
+        } else null
+
         val maxDelay = (echoBufLen - 1).coerceAtLeast(1)
         val delaySamplesL = ((echoDelayMs / 1000f) * sr).toInt().coerceIn(1, maxDelay)
-        // Slight stereo width offset on R channel for spacious club dub echo
         val delaySamplesR = (((echoDelayMs * 0.94f) / 1000f) * sr).toInt().coerceIn(1, maxDelay)
 
         val anyActive = low1 != null || low2 != null || mid != null || high != null ||
-            fx != null || midChannelNotch != null || abs(sideGain - 1f) > 0.01f || echoWetMix > 0.005f
+            fx != null || midChannelNotch != null || abs(sideGain - 1f) > 0.01f ||
+            loopSamples > 0 || reverbWashAmount > 0.01f || riserIntensityAmount > 0.02f || echoWetMix > 0.005f
 
         strip = ChannelStripSnapshot(
             active = anyActive,
@@ -252,6 +282,10 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
             midChannelNotch = midChannelNotch,
             sideGain = sideGain,
             midGain = midGain,
+            loopRollSamples = loopSamples,
+            reverbWash = reverbWashAmount,
+            riserIntensity = riserIntensityAmount,
+            riserFilter = riserFilter,
             echoWet = echoWetMix,
             echoFeedback = echoFeedback,
             echoDelaySamplesL = delaySamplesL,
@@ -273,14 +307,28 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
 
         format = inputAudioFormat
         val ch = inputAudioFormat.channelCount
+        val sr = inputAudioFormat.sampleRate
         low1Z1 = FloatArray(ch); low1Z2 = FloatArray(ch)
         low2Z1 = FloatArray(ch); low2Z2 = FloatArray(ch)
         midZ1 = FloatArray(ch); midZ2 = FloatArray(ch)
         highZ1 = FloatArray(ch); highZ2 = FloatArray(ch)
         fxZ1 = FloatArray(ch); fxZ2 = FloatArray(ch)
         msMidZ1 = 0f; msMidZ2 = 0f
+        riserZ1 = 0f; riserZ2 = 0f
 
-        echoBufLen = (inputAudioFormat.sampleRate * MAX_ECHO_SECONDS).toInt().coerceAtLeast(1024)
+        loopBufLen = (sr * MAX_LOOP_SECONDS).toInt().coerceAtLeast(2048)
+        loopBuf = Array(ch) { FloatArray(loopBufLen) }
+        loopWriteIdx = 0
+        loopFrozen = false
+        loopPlayOffset = 0
+
+        // Prime-spaced reverb comb taps (~29ms, ~43ms, ~61ms)
+        revBuf1 = Array(ch) { FloatArray(((sr * 0.0293f).toInt()).coerceAtLeast(256)) }
+        revBuf2 = Array(ch) { FloatArray(((sr * 0.0431f).toInt()).coerceAtLeast(384)) }
+        revBuf3 = Array(ch) { FloatArray(((sr * 0.0617f).toInt()).coerceAtLeast(512)) }
+        revIdx1 = 0; revIdx2 = 0; revIdx3 = 0
+
+        echoBufLen = (sr * MAX_ECHO_SECONDS).toInt().coerceAtLeast(1024)
         echoBuf = Array(ch) { FloatArray(echoBufLen) }
         echoWriteIdx = 0
 
@@ -288,11 +336,6 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         return inputAudioFormat
     }
 
-    /**
-     * CRITICAL: Must remain true whenever configured so Media3's AudioProcessingPipeline
-     * never excludes this processor when a track starts flat — enabling instant real-time
-     * DJ transitions & live FX pads mid-track! (Zero-math pass-through when flat.)
-     */
     override fun isActive(): Boolean = format != AudioFormat.NOT_SET
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -300,119 +343,189 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         if (remaining == 0) return
 
         val s = strip
+        val channels = format.channelCount
+        val inBuf = inputBuffer.order(NATIVE_ORDER)
+        val hasLoopBuf = loopBufLen > 0 && loopBuf.size == channels
+
+        // Fast path when flat: still feed the lightweight Loop Roll ring buffer so tapping
+        // "Loop 1/4" or firing LOOP_PITCH_DROP instantly grabs the EXACT current beat!
         if (!s.active) {
+            loopFrozen = false
+            loopPlayOffset = 0
             val out = ensureOutputBuffer(remaining)
-            out.put(inputBuffer)
+            if (hasLoopBuf) {
+                val startPos = inBuf.position()
+                if (format.encoding == C.ENCODING_PCM_FLOAT) {
+                    val frames = remaining / (channels * Float.SIZE_BYTES)
+                    for (f in 0 until frames) {
+                        for (ch in 0 until channels) {
+                            loopBuf[ch][loopWriteIdx] = inBuf.float
+                        }
+                        loopWriteIdx = (loopWriteIdx + 1) % loopBufLen
+                    }
+                } else {
+                    val frames = remaining / (channels * Short.SIZE_BYTES)
+                    for (f in 0 until frames) {
+                        for (ch in 0 until channels) {
+                            loopBuf[ch][loopWriteIdx] = inBuf.short / 32768f
+                        }
+                        loopWriteIdx = (loopWriteIdx + 1) % loopBufLen
+                    }
+                }
+                inBuf.position(startPos)
+            }
+            out.put(inBuf)
             out.flip()
             return
         }
 
         val out = ensureOutputBuffer(remaining)
-        val channels = format.channelCount
-        val inBuf = inputBuffer.order(NATIVE_ORDER)
         val hasEcho = s.echoWet > 0.005f && echoBufLen > 1 && echoBuf.size == channels
+        val hasReverb = s.reverbWash > 0.01f && revBuf1.size == channels
+        val hasRiser = s.riserIntensity > 0.02f && s.riserFilter != null
         val useMidSide = channels == 2 && (s.midChannelNotch != null || abs(s.sideGain - 1f) > 0.01f)
+        val loopActive = s.loopRollSamples > 0 && hasLoopBuf
 
-        if (format.encoding == C.ENCODING_PCM_FLOAT) {
-            val frames = remaining / (channels * Float.SIZE_BYTES)
-            if (useMidSide) {
-                for (f in 0 until frames) {
-                    val l0 = inBuf.float
-                    val r0 = inBuf.float
-                    var m = (l0 + r0) * 0.5f * s.midGain
-                    val side = (l0 - r0) * 0.5f * s.sideGain
-                    s.midChannelNotch?.let { c ->
-                        val ym = c.b0 * m + msMidZ1
-                        msMidZ1 = c.b1 * m - c.a1 * ym + msMidZ2
-                        msMidZ2 = c.b2 * m - c.a2 * ym
-                        m = ym
+        if (loopActive && !loopFrozen) {
+            // Freeze the most recent `loopRollSamples` beat slice
+            loopAnchorIdx = (loopWriteIdx - s.loopRollSamples + loopBufLen) % loopBufLen
+            loopPlayOffset = 0
+            loopFrozen = true
+        } else if (!loopActive) {
+            loopFrozen = false
+            loopPlayOffset = 0
+        }
+
+        val isFloat = format.encoding == C.ENCODING_PCM_FLOAT
+        val frames = remaining / (channels * if (isFloat) Float.SIZE_BYTES else Short.SIZE_BYTES)
+        val sampleScratch = FloatArray(channels)
+
+        for (f in 0 until frames) {
+            // 1. Read input sample & handle real-time Beat Loop Roll
+            for (ch in 0 until channels) {
+                val dry = if (isFloat) inBuf.float else (inBuf.short / 32768f)
+                if (loopActive) {
+                    val readPos = (loopAnchorIdx + (loopPlayOffset % s.loopRollSamples)) % loopBufLen
+                    var looped = loopBuf[ch][readPos]
+                    // Smooth 64-sample micro-fade at loop seam so stutters NEVER click
+                    val seamPos = loopPlayOffset % s.loopRollSamples
+                    if (seamPos < 48) {
+                        looped *= (seamPos / 48f)
+                    } else if (seamPos > s.loopRollSamples - 48) {
+                        looped *= ((s.loopRollSamples - seamPos) / 48f)
                     }
-                    var l = processStages(m + side, 0, s)
-                    var r = processStages(m - side, 1, s)
-                    if (hasEcho) {
-                        val readL = (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen
-                        val readR = (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen
-                        val dL = echoBuf[0][readL]
-                        val dR = echoBuf[1][readR]
-                        val dry = 1f - s.echoWet * 0.42f
-                        echoBuf[0][echoWriteIdx] = (l + dR * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                        echoBuf[1][echoWriteIdx] = (r + dL * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                        l = l * dry + dL * s.echoWet
-                        r = r * dry + dR * s.echoWet
-                        echoWriteIdx = (echoWriteIdx + 1) % echoBufLen
-                    }
-                    out.putFloat(softClip(l))
-                    out.putFloat(softClip(r))
-                }
-            } else {
-                for (f in 0 until frames) {
-                    val readL = if (hasEcho) (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen else 0
-                    val readR = if (hasEcho) (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen else 0
-                    for (ch in 0 until channels) {
-                        var y = processStages(inBuf.float, ch, s)
-                        if (hasEcho) {
-                            val delayed = echoBuf[ch][if (ch == 1) readR else readL]
-                            val dry = 1f - s.echoWet * 0.42f
-                            echoBuf[ch][echoWriteIdx] = (y + delayed * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                            y = y * dry + delayed * s.echoWet
-                        }
-                        out.putFloat(softClip(y))
-                    }
-                    if (hasEcho) echoWriteIdx = (echoWriteIdx + 1) % echoBufLen
+                    sampleScratch[ch] = looped
+                } else {
+                    if (hasLoopBuf) loopBuf[ch][loopWriteIdx] = dry
+                    sampleScratch[ch] = dry
                 }
             }
-        } else {
-            val frames = remaining / (channels * Short.SIZE_BYTES)
+            if (loopActive) {
+                loopPlayOffset = (loopPlayOffset + 1) % s.loopRollSamples
+            } else if (hasLoopBuf) {
+                loopWriteIdx = (loopWriteIdx + 1) % loopBufLen
+            }
+
+            // 2. Mid/Side live Vocal Focus / Beat Bed Stem Separation (Stereo)
             if (useMidSide) {
-                for (f in 0 until frames) {
-                    val l0 = inBuf.short / 32768f
-                    val r0 = inBuf.short / 32768f
-                    var m = (l0 + r0) * 0.5f * s.midGain
-                    val side = (l0 - r0) * 0.5f * s.sideGain
-                    s.midChannelNotch?.let { c ->
-                        val ym = c.b0 * m + msMidZ1
-                        msMidZ1 = c.b1 * m - c.a1 * ym + msMidZ2
-                        msMidZ2 = c.b2 * m - c.a2 * ym
-                        m = ym
-                    }
-                    var l = processStages(m + side, 0, s)
-                    var r = processStages(m - side, 1, s)
-                    if (hasEcho) {
-                        val readL = (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen
-                        val readR = (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen
-                        val dL = echoBuf[0][readL]
-                        val dR = echoBuf[1][readR]
-                        val dry = 1f - s.echoWet * 0.42f
-                        echoBuf[0][echoWriteIdx] = (l + dR * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                        echoBuf[1][echoWriteIdx] = (r + dL * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                        l = l * dry + dL * s.echoWet
-                        r = r * dry + dR * s.echoWet
-                        echoWriteIdx = (echoWriteIdx + 1) % echoBufLen
-                    }
-                    out.putShort(floatToPcm16(softClip(l)))
-                    out.putShort(floatToPcm16(softClip(r)))
+                val l0 = sampleScratch[0]
+                val r0 = sampleScratch[1]
+                var m = (l0 + r0) * 0.5f * s.midGain
+                val side = (l0 - r0) * 0.5f * s.sideGain
+                s.midChannelNotch?.let { c ->
+                    val ym = c.b0 * m + msMidZ1
+                    msMidZ1 = c.b1 * m - c.a1 * ym + msMidZ2
+                    msMidZ2 = c.b2 * m - c.a2 * ym
+                    m = ym
                 }
-            } else {
-                for (f in 0 until frames) {
-                    val readL = if (hasEcho) (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen else 0
-                    val readR = if (hasEcho) (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen else 0
+                sampleScratch[0] = m + side
+                sampleScratch[1] = m - side
+            }
+
+            // 3. 24 dB/oct Isolator EQ + Pioneer Resonant Color FX Filter
+            for (ch in 0 until channels) {
+                sampleScratch[ch] = processStages(sampleScratch[ch], ch, s)
+            }
+
+            // 4. Festival Reverb Wash (3-tap stereo comb diffusion)
+            if (hasReverb) {
+                val wet = s.reverbWash
+                val dryGain = 1f - wet * 0.35f
+                val len1 = revBuf1[0].size
+                val len2 = revBuf2[0].size
+                val len3 = revBuf3[0].size
+                for (ch in 0 until channels) {
+                    val x = sampleScratch[ch]
+                    val r1 = revBuf1[ch][revIdx1]
+                    val r2 = revBuf2[ch][revIdx2]
+                    val r3 = revBuf3[ch][revIdx3]
+                    val wash = (r1 + r2 + r3) * 0.333f
+                    revBuf1[ch][revIdx1] = (x + r1 * 0.68f).coerceIn(-1.2f, 1.2f)
+                    revBuf2[ch][revIdx2] = (x + r2 * 0.64f).coerceIn(-1.2f, 1.2f)
+                    revBuf3[ch][revIdx3] = (x + r3 * 0.60f).coerceIn(-1.2f, 1.2f)
+                    sampleScratch[ch] = x * dryGain + wash * wet
+                }
+                revIdx1 = (revIdx1 + 1) % len1
+                revIdx2 = (revIdx2 + 1) % len2
+                revIdx3 = (revIdx3 + 1) % len3
+            }
+
+            // 5. Synthesized Club Riser Sweep (white-noise swept through resonant bandpass)
+            if (hasRiser) {
+                val c = s.riserFilter!!
+                val noise = nextWhiteNoise() * 0.24f * s.riserIntensity * s.riserIntensity
+                val swept = c.b0 * noise + riserZ1
+                riserZ1 = c.b1 * noise - c.a1 * swept + riserZ2
+                riserZ2 = c.b2 * noise - c.a2 * swept
+                for (ch in 0 until channels) {
+                    // Slight stereo phase offset for wide club riser feel
+                    sampleScratch[ch] += if (ch == 1) -swept * 0.85f else swept
+                }
+            }
+
+            // 6. BPM-Synced Wide Stereo Ping-Pong Dub Echo Out
+            if (hasEcho) {
+                val readL = (echoWriteIdx - s.echoDelaySamplesL + echoBufLen) % echoBufLen
+                val readR = (echoWriteIdx - s.echoDelaySamplesR + echoBufLen) % echoBufLen
+                val dryGain = 1f - s.echoWet * 0.42f
+                if (channels == 2) {
+                    val l = sampleScratch[0]
+                    val r = sampleScratch[1]
+                    val dL = echoBuf[0][readL]
+                    val dR = echoBuf[1][readR]
+                    echoBuf[0][echoWriteIdx] = (l + dR * s.echoFeedback).coerceIn(-1.2f, 1.2f)
+                    echoBuf[1][echoWriteIdx] = (r + dL * s.echoFeedback).coerceIn(-1.2f, 1.2f)
+                    sampleScratch[0] = l * dryGain + dL * s.echoWet
+                    sampleScratch[1] = r * dryGain + dR * s.echoWet
+                } else {
                     for (ch in 0 until channels) {
-                        var y = processStages(inBuf.short / 32768f, ch, s)
-                        if (hasEcho) {
-                            val delayed = echoBuf[ch][if (ch == 1) readR else readL]
-                            val dry = 1f - s.echoWet * 0.42f
-                            echoBuf[ch][echoWriteIdx] = (y + delayed * s.echoFeedback).coerceIn(-1.2f, 1.2f)
-                            y = y * dry + delayed * s.echoWet
-                        }
-                        out.putShort(floatToPcm16(softClip(y)))
+                        val y = sampleScratch[ch]
+                        val delayed = echoBuf[ch][readL]
+                        echoBuf[ch][echoWriteIdx] = (y + delayed * s.echoFeedback).coerceIn(-1.2f, 1.2f)
+                        sampleScratch[ch] = y * dryGain + delayed * s.echoWet
                     }
-                    if (hasEcho) echoWriteIdx = (echoWriteIdx + 1) % echoBufLen
                 }
+                echoWriteIdx = (echoWriteIdx + 1) % echoBufLen
+            }
+
+            // 7. Soft-clip saturation & write out
+            for (ch in 0 until channels) {
+                val clipped = softClip(sampleScratch[ch])
+                if (isFloat) out.putFloat(clipped) else out.putShort(floatToPcm16(clipped))
             }
         }
 
         inputBuffer.position(inputBuffer.limit())
         out.flip()
+    }
+
+    private fun nextWhiteNoise(): Float {
+        var x = rngState
+        x = x xor (x shl 13)
+        x = x xor (x ushr 17)
+        x = x xor (x shl 5)
+        rngState = x
+        return (x.toFloat() / Int.MAX_VALUE.toFloat()).coerceIn(-1f, 1f)
     }
 
     private fun processStages(sample: Float, ch: Int, s: ChannelStripSnapshot): Float {
@@ -481,7 +594,10 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         highZ1.fill(0f); highZ2.fill(0f)
         fxZ1.fill(0f); fxZ2.fill(0f)
         msMidZ1 = 0f; msMidZ2 = 0f
-        clearEchoBuffers()
+        riserZ1 = 0f; riserZ2 = 0f
+        loopFrozen = false
+        loopPlayOffset = 0
+        clearDelayBuffers()
     }
 
     override fun reset() {
@@ -493,14 +609,17 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         midZ1 = FloatArray(0); midZ2 = FloatArray(0)
         highZ1 = FloatArray(0); highZ2 = FloatArray(0)
         fxZ1 = FloatArray(0); fxZ2 = FloatArray(0)
-        echoBuf = emptyArray()
-        echoBufLen = 0
-        echoWriteIdx = 0
+        loopBuf = emptyArray(); loopBufLen = 0
+        revBuf1 = emptyArray(); revBuf2 = emptyArray(); revBuf3 = emptyArray()
+        echoBuf = emptyArray(); echoBufLen = 0
     }
 
-    private fun clearEchoBuffers() {
+    private fun clearDelayBuffers() {
         for (buf in echoBuf) buf.fill(0f)
-        echoWriteIdx = 0
+        for (buf in revBuf1) buf.fill(0f)
+        for (buf in revBuf2) buf.fill(0f)
+        for (buf in revBuf3) buf.fill(0f)
+        echoWriteIdx = 0; revIdx1 = 0; revIdx2 = 0; revIdx3 = 0
     }
 
     private fun ensureOutputBuffer(sizeBytes: Int): ByteBuffer {
@@ -519,7 +638,6 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val cosW = cos(omega)
         val alpha = sinW / 2.0 * sqrt((a + 1.0 / a) * (1.0 / SHELF_SLOPE - 1.0) + 2.0)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-
         val b0 = a * ((a + 1.0) - (a - 1.0) * cosW + twoSqrtAAlpha)
         val b1 = 2.0 * a * ((a - 1.0) - (a + 1.0) * cosW)
         val b2 = a * ((a + 1.0) - (a - 1.0) * cosW - twoSqrtAAlpha)
@@ -536,7 +654,6 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val cosW = cos(omega)
         val alpha = sinW / 2.0 * sqrt((a + 1.0 / a) * (1.0 / SHELF_SLOPE - 1.0) + 2.0)
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-
         val b0 = a * ((a + 1.0) + (a - 1.0) * cosW + twoSqrtAAlpha)
         val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW)
         val b2 = a * ((a + 1.0) + (a - 1.0) * cosW - twoSqrtAAlpha)
@@ -552,14 +669,10 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val sinW = sin(omega)
         val cosW = cos(omega)
         val alpha = sinW / (2.0 * q)
-
-        val b0 = 1.0 + alpha * a
-        val b1 = -2.0 * cosW
-        val b2 = 1.0 - alpha * a
-        val a0 = 1.0 + alpha / a
-        val a1 = -2.0 * cosW
-        val a2 = 1.0 - alpha / a
-        return normalize(b0, b1, b2, a0, a1, a2)
+        return normalize(
+            1.0 + alpha * a, -2.0 * cosW, 1.0 - alpha * a,
+            1.0 + alpha / a, -2.0 * cosW, 1.0 - alpha / a
+        )
     }
 
     private fun computeHighPass(freqHz: Double, sampleRateHz: Double, q: Double): BiquadCoeff {
@@ -567,14 +680,10 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val sinW = sin(omega)
         val cosW = cos(omega)
         val alpha = sinW / (2.0 * q)
-
-        val b0 = (1.0 + cosW) / 2.0
-        val b1 = -(1.0 + cosW)
-        val b2 = (1.0 + cosW) / 2.0
-        val a0 = 1.0 + alpha
-        val a1 = -2.0 * cosW
-        val a2 = 1.0 - alpha
-        return normalize(b0, b1, b2, a0, a1, a2)
+        return normalize(
+            (1.0 + cosW) / 2.0, -(1.0 + cosW), (1.0 + cosW) / 2.0,
+            1.0 + alpha, -2.0 * cosW, 1.0 - alpha
+        )
     }
 
     private fun computeLowPass(freqHz: Double, sampleRateHz: Double, q: Double): BiquadCoeff {
@@ -582,14 +691,21 @@ class DjDeckFilterAudioProcessor : AudioProcessor {
         val sinW = sin(omega)
         val cosW = cos(omega)
         val alpha = sinW / (2.0 * q)
+        return normalize(
+            (1.0 - cosW) / 2.0, 1.0 - cosW, (1.0 - cosW) / 2.0,
+            1.0 + alpha, -2.0 * cosW, 1.0 - alpha
+        )
+    }
 
-        val b0 = (1.0 - cosW) / 2.0
-        val b1 = 1.0 - cosW
-        val b2 = (1.0 - cosW) / 2.0
-        val a0 = 1.0 + alpha
-        val a1 = -2.0 * cosW
-        val a2 = 1.0 - alpha
-        return normalize(b0, b1, b2, a0, a1, a2)
+    private fun computeBandPass(freqHz: Double, sampleRateHz: Double, q: Double): BiquadCoeff {
+        val omega = 2.0 * PI * freqHz / sampleRateHz
+        val sinW = sin(omega)
+        val cosW = cos(omega)
+        val alpha = sinW / (2.0 * q)
+        return normalize(
+            alpha, 0.0, -alpha,
+            1.0 + alpha, -2.0 * cosW, 1.0 - alpha
+        )
     }
 
     private fun normalize(b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double): BiquadCoeff {

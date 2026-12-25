@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.random.Random
 
 /**
- * Pure-local track profiler & harmonic Camelot + BPM sequencer for the Personal AI DJ.
+ * Pure-local track profiler & harmonic Camelot + Energy-Arc sequencer for the Elite Festival DJ.
  * Works strictly with local library songs (no external streaming catalogs).
  */
 object DjTrackAnalyzer {
@@ -78,6 +78,8 @@ object DjTrackAnalyzer {
         }
 
         val introSkipMs = audioFeatures?.dropCueInMs ?: if (song.duration > 120_000L) 10_000L else 0L
+        val peakDropMs = audioFeatures?.peakDropMs?.takeIf { it > 0L }
+            ?: (song.duration * 26L / 100L).coerceIn(12_000L, 48_000L)
         val outroLeadMs = if (audioFeatures != null) {
             (song.duration - audioFeatures.outroStartMs).coerceIn(8_000L, 26_000L)
         } else {
@@ -90,6 +92,7 @@ object DjTrackAnalyzer {
             energy = energy,
             sadnessScore = sadness,
             suggestedCueInMs = introSkipMs,
+            suggestedPeakDropMs = peakDropMs,
             suggestedOutroLeadMs = outroLeadMs,
             beatPhaseMs = audioFeatures?.beatPhaseMs ?: 0L,
             camelotKey = audioFeatures?.camelotKey,
@@ -109,10 +112,6 @@ object DjTrackAnalyzer {
         }
     }
 
-    /**
-     * Computes a safe tempo-matching playback speed ratio so [incomingBpm] matches [outgoingBpm]
-     * without distorting vocals (clamped to +-7%, and handles half/double-time BPM automatically).
-     */
     fun computeBeatmatchRatio(outgoingBpm: Float, incomingBpm: Float): Float {
         if (outgoingBpm <= 0f || incomingBpm <= 0f) return 1.0f
         val candidates = listOf(
@@ -124,10 +123,16 @@ object DjTrackAnalyzer {
         return best.coerceIn(0.93f, 1.07f)
     }
 
-    /**
-     * Selects a pro club DJ transition style & bar-aware duration based on mood, intensity,
-     * BPM proximity, and Camelot harmonic compatibility.
-     */
+    fun defaultStemPlanFor(style: DjMixStyle): String = when (style) {
+        DjMixStyle.ACAPELLA_DROP -> "Solo Vocal Track A + Drop/Base Track B"
+        DjMixStyle.FAKEOUT_DROP -> "Build-Up + Riser Track A → Drop Sorpresa Track B"
+        DjMixStyle.LOOP_PITCH_DROP -> "Loop Roll 1/2→1/4→1/8 Track A → Drop Track B"
+        DjMixStyle.MASHUP_BLEND -> "Mid/Side Vocal A sobre Base Estéreo B"
+        DjMixStyle.FILTER_ECHO_OUT -> "HPF + Reverb Wash + Echo Out A → Base B"
+        DjMixStyle.BASS_SWAP -> "3-Band Isolator + Bass Swap en Compás 3"
+        DjMixStyle.SMOOTH_FADE -> "Respiro emocional / transición limpia"
+    }
+
     fun chooseDynamicMixStyle(
         mood: DjMood,
         intensity: DjMixIntensity,
@@ -146,36 +151,41 @@ object DjTrackAnalyzer {
         }
 
         val bpmDelta = abs(outgoingBpm - incomingBpm)
-        val tempoClose = bpmDelta <= 11f || abs(outgoingBpm * 2f - incomingBpm) <= 13f
+        val tempoClose = bpmDelta <= 12f || abs(outgoingBpm * 2f - incomingBpm) <= 14f
         val harmonicScore = CamelotWheel.compatibilityScore(outgoingKey, incomingKey)
         val harmonicClash = outgoingKey != null && incomingKey != null && harmonicScore < 0.45f
 
-        // Never force a long melodic mashup across a harsh key clash — use Pioneer Filter+Echo or Drop Cut!
-        if (harmonicClash) {
-            return if (mood == DjMood.PARTY && trackIndex % 2 == 0) {
-                DjMixStyle.DROP_CUT to 5_000
-            } else {
-                DjMixStyle.FILTER_ECHO_OUT to 10_000
+        // On harsh key clash or huge BPM jump: unleash Fake-Out Drop or Loop Roll!
+        if (harmonicClash || bpmDelta > 18f) {
+            return when (trackIndex % 3) {
+                0 -> DjMixStyle.FAKEOUT_DROP to 8_000
+                1 -> DjMixStyle.LOOP_PITCH_DROP to 7_500
+                else -> DjMixStyle.FILTER_ECHO_OUT to 9_500
             }
         }
 
         return when (intensity) {
-            DjMixIntensity.LONG_MASHUPS -> when {
-                tempoClose && trackIndex % 4 != 3 -> DjMixStyle.MASHUP_BLEND to 16_000
-                trackIndex % 4 == 3 -> DjMixStyle.FILTER_ECHO_OUT to 11_000
-                else -> DjMixStyle.MASHUP_BLEND to 14_500
+            DjMixIntensity.LONG_MASHUPS -> when (trackIndex % 5) {
+                0 -> DjMixStyle.ACAPELLA_DROP to 16_000
+                1 -> DjMixStyle.MASHUP_BLEND to 16_000
+                2 -> DjMixStyle.LOOP_PITCH_DROP to 8_000
+                3 -> DjMixStyle.ACAPELLA_DROP to 15_500
+                else -> DjMixStyle.FAKEOUT_DROP to 8_500
             }
             DjMixIntensity.CLUB_PRO -> when (mood) {
-                DjMood.PARTY -> when (trackIndex % 4) {
-                    0 -> if (tempoClose) DjMixStyle.MASHUP_BLEND to 15_000 else DjMixStyle.FILTER_ECHO_OUT to 10_000
-                    1 -> DjMixStyle.FILTER_ECHO_OUT to 10_000
-                    2 -> DjMixStyle.BASS_SWAP to 11_000
-                    else -> if (bpmDelta > 13f) DjMixStyle.DROP_CUT to 5_000 else DjMixStyle.MASHUP_BLEND to 14_500
+                DjMood.PARTY -> when (trackIndex % 6) {
+                    0 -> if (tempoClose) DjMixStyle.ACAPELLA_DROP to 15_500 else DjMixStyle.FAKEOUT_DROP to 8_000
+                    1 -> DjMixStyle.LOOP_PITCH_DROP to 8_000
+                    2 -> if (tempoClose) DjMixStyle.MASHUP_BLEND to 15_000 else DjMixStyle.FILTER_ECHO_OUT to 10_000
+                    3 -> DjMixStyle.FAKEOUT_DROP to 8_000
+                    4 -> DjMixStyle.BASS_SWAP to 10_500
+                    else -> DjMixStyle.FILTER_ECHO_OUT to 10_000
                 }
-                DjMood.CHILL -> when (trackIndex % 3) {
-                    0 -> if (tempoClose) DjMixStyle.MASHUP_BLEND to 14_000 else DjMixStyle.BASS_SWAP to 11_000
-                    1 -> DjMixStyle.BASS_SWAP to 11_000
-                    else -> DjMixStyle.FILTER_ECHO_OUT to 10_500
+                DjMood.CHILL -> when (trackIndex % 4) {
+                    0 -> DjMixStyle.MASHUP_BLEND to 14_500
+                    1 -> DjMixStyle.FILTER_ECHO_OUT to 10_500
+                    2 -> DjMixStyle.ACAPELLA_DROP to 14_500
+                    else -> DjMixStyle.BASS_SWAP to 10_500
                 }
                 DjMood.SAD -> DjMixStyle.SMOOTH_FADE to 9_000
             }
@@ -183,10 +193,6 @@ object DjTrackAnalyzer {
         }
     }
 
-    /**
-     * Builds an offline Camelot-harmonic + BPM-sequenced DJ setlist strictly from local songs,
-     * excluding recently played songs whenever the library has enough fresh tracks.
-     */
     fun buildOfflineDjSetlist(
         allSongs: List<Song>,
         mood: DjMood,
@@ -226,7 +232,7 @@ object DjTrackAnalyzer {
                 } else list
             }
 
-        // Greedy Harmonic (Camelot Key) + BPM chain for seamless VirtualDJ-grade flow
+        // Harmonic Camelot + Energy-Curve sequencing (Warm-Up -> Build-Up -> Peak Time -> Cooldown -> Peak)
         val ordered = if (picked.size > 2) {
             val remaining = picked.toMutableList()
             val chain = ArrayList<Triple<Song, DjTrackProfile, Float>>(picked.size)
@@ -238,25 +244,34 @@ object DjTrackAnalyzer {
                     bpmCost + keyPenalty * 1.6f
                 } ?: 0
             } else {
+                // Warm-up opener: moderate energy (~0.62) instead of blowing peak banger at Track 1!
                 when (mood) {
-                    DjMood.PARTY -> remaining.indices.minByOrNull { remaining[it].second.estimatedBpm } ?: 0
+                    DjMood.PARTY -> remaining.indices.minByOrNull { abs(remaining[it].second.energy - 0.65f) } ?: 0
                     DjMood.SAD -> remaining.indices.maxByOrNull { remaining[it].second.sadnessScore } ?: 0
-                    DjMood.CHILL -> remaining.indices.minByOrNull { remaining[it].second.energy } ?: 0
+                    DjMood.CHILL -> remaining.indices.minByOrNull { abs(remaining[it].second.energy - 0.50f) } ?: 0
                 }
             }
             var current = remaining.removeAt(firstIdx)
             chain.add(current)
 
             while (remaining.isNotEmpty()) {
+                val targetPhase = DjEnergyPhase.forTrackPosition(chain.size, mood)
+                val targetEnergy = when (targetPhase) {
+                    DjEnergyPhase.WARM_UP -> 0.62f
+                    DjEnergyPhase.BUILD_UP -> 0.78f
+                    DjEnergyPhase.PEAK_TIME -> 0.94f
+                    DjEnergyPhase.COOLDOWN -> 0.52f
+                }
                 val curBpm = current.second.estimatedBpm
                 val curKey = current.second.camelotKey
                 val curArtist = current.first.displayArtist
                 val nextIdx = remaining.indices.minByOrNull { idx ->
                     val candidate = remaining[idx]
-                    val bpmCost = abs(candidate.second.estimatedBpm - curBpm) / 20f
+                    val bpmCost = abs(candidate.second.estimatedBpm - curBpm) / 22f
                     val keyPenalty = (1f - CamelotWheel.compatibilityScore(curKey, candidate.second.camelotKey)) * 1.8f
-                    val sameArtistPenalty = if (candidate.first.displayArtist == curArtist) 0.9f else 0f
-                    bpmCost + keyPenalty + sameArtistPenalty
+                    val energyCost = abs(candidate.second.energy - targetEnergy) * 1.1f
+                    val sameArtistPenalty = if (candidate.first.displayArtist == curArtist) 1.0f else 0f
+                    bpmCost + keyPenalty + energyCost + sameArtistPenalty
                 } ?: 0
                 current = remaining.removeAt(nextIdx)
                 chain.add(current)
@@ -279,17 +294,21 @@ object DjTrackAnalyzer {
                 outgoingKey = prevKey,
                 incomingKey = profile.camelotKey
             )
+            val phase = DjEnergyPhase.forTrackPosition(idx, mood)
             val cueIn = when (mood) {
-                DjMood.PARTY -> if (idx == 0 && anchorBpm == null) 0L else profile.suggestedCueInMs
                 DjMood.SAD -> 0L
-                DjMood.CHILL -> if (idx == 0 && anchorBpm == null) 0L else (profile.suggestedCueInMs / 2L)
+                else -> if (idx == 0 && anchorBpm == null) 0L else profile.suggestedCueInMs
             }
             DjSetItem(
                 song = song,
                 estimatedBpm = profile.estimatedBpm,
                 cueInMs = cueIn,
+                peakDropMs = profile.suggestedPeakDropMs,
                 transitionDurationMs = transitionMs,
                 mixStyle = mixStyle,
+                energyPhase = phase,
+                stemPlan = defaultStemPlanFor(mixStyle),
+                wowFactor = "${phase.emoji} ${phase.label} · ${CamelotWheel.relationLabel(prevKey, profile.camelotKey)}",
                 djComment = null,
                 beatPhaseMs = profile.beatPhaseMs,
                 outroLeadMs = profile.suggestedOutroLeadMs,

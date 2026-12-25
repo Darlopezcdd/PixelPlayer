@@ -203,6 +203,7 @@ fun PersonalDjSheet(
     onRefreshSet: () -> Unit,
     onStopDj: () -> Unit,
     onBeatmatchToggle: (Boolean) -> Unit,
+    onClubFastPacingToggle: (Boolean) -> Unit,
     onMixIntensityChange: (DjMixIntensity) -> Unit,
     onLiveFxPadToggle: (DjLiveFxPad) -> Unit,
     onDismiss: () -> Unit
@@ -383,23 +384,36 @@ fun PersonalDjSheet(
                                 )
                             }
 
-                            // Harmonic Deck A -> Deck B Preview Line
+                            // Festival Blueprint Preview: Energy Phase + Harmonic Camelot + Stem Plan + Wow Factor
                             djState.nextItem?.let { next ->
+                                val curPhase = djState.currentItem?.energyPhase
                                 val curKey = djState.currentItem?.camelotKey
                                 val nextKey = next.camelotKey
-                                val harmonicBadge = if (curKey != null && nextKey != null) {
-                                    if (CamelotWheel.isHarmonicMatch(curKey, nextKey)) "✨ Armónico ($curKey → $nextKey)"
-                                    else "⚡ Cambio ($curKey → $nextKey)"
-                                } else {
-                                    "Siguiente: ${next.mixStyle.label}"
-                                }
+                                val relation = CamelotWheel.relationLabel(curKey, nextKey)
                                 Text(
-                                    text = "$harmonicBadge · ${next.song.title}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "${curPhase?.emoji ?: "🔥"} ${curPhase?.label ?: "Set"} (${curPhase?.levelText ?: "8/10"}) · $relation",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.secondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = "${next.mixStyle.label}: ${next.stemPlan ?: next.song.title}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                next.wowFactor?.let { wow ->
+                                    Text(
+                                        text = "✨ $wow",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             Row(
@@ -521,33 +535,44 @@ fun PersonalDjSheet(
                         }
                     }
 
-                    // Sync & Club DSP Switch (DJ voice removed per user preference)
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
+                    // Sync & Club Pacing Switches (Compact 2-column)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Beatmatch + DSP Club (Mid/Side + Filter + Echo)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Alineación por compases y mezcla armónica Camelot",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("DSP Club", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = djState.beatmatchEnabled,
+                                    onCheckedChange = onBeatmatchToggle
                                 )
                             }
-                            Switch(
-                                checked = djState.beatmatchEnabled,
-                                onCheckedChange = onBeatmatchToggle
-                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Set 90s ⚡", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = djState.clubFastPacingEnabled,
+                                    onCheckedChange = onClubFastPacingToggle
+                                )
+                            }
                         }
                     }
 

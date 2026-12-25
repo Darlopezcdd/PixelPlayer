@@ -44,7 +44,7 @@ class DjAudioAnalyzer @Inject constructor(
 ) {
     companion object {
         private const val TAG = "DjAudioAnalyzer"
-        private const val CACHE_FILENAME = "dj_audio_features_v2.json"
+        private const val CACHE_FILENAME = "dj_audio_features_v3.json"
         private const val MAX_CACHE_ENTRIES = 600
         internal const val ENVELOPE_HOP_MS = 20 // 50 Hz onset envelope
         private const val CORE_WINDOW_SEC = 24
@@ -304,6 +304,38 @@ class DjAudioAnalyzer @Inject constructor(
             return (beatPhaseMs + beatsFromPhase * beatMs).coerceIn(0L, maxAllowedCue)
         }
 
+        /**
+         * Finds the loudest post-intro chorus / drop peak inside the core analysis window,
+         * snapped cleanly to the beat grid so Fake-Out Drops & Acapella Drops slam right on Beat 1!
+         */
+        internal fun findPeakDropMs(
+            coreEnvelope: FloatArray,
+            coreWindowStartMs: Long,
+            bpm: Float,
+            beatPhaseMs: Long,
+            songDurationMs: Long,
+            hopMs: Int = ENVELOPE_HOP_MS
+        ): Long {
+            val fallback = (songDurationMs * 28L / 100L).coerceIn(14_000L, 52_000L)
+            if (coreEnvelope.size < 40 || songDurationMs < 60_000L) return fallback
+            val window = (1_200 / hopMs).coerceAtLeast(10) // 1.2s energy window
+            var bestIdx = 0
+            var bestEnergy = -1f
+            var acc = 0f
+            for (i in 0 until coreEnvelope.size) {
+                acc += coreEnvelope[i]
+                if (i >= window) acc -= coreEnvelope[i - window]
+                if (i >= window && acc > bestEnergy) {
+                    bestEnergy = acc
+                    bestIdx = i - window
+                }
+            }
+            val rawMs = coreWindowStartMs + (bestIdx * hopMs).toLong()
+            val beatMs = (60_000.0 / bpm.coerceIn(60f, 180f)).toLong().coerceAtLeast(250L)
+            val beats = ((rawMs - beatPhaseMs).toDouble() / beatMs).roundToInt().coerceAtLeast(1)
+            return (beatPhaseMs + beats * beatMs).coerceIn(10_000L, (songDurationMs * 55L / 100L).coerceAtLeast(15_000L))
+        }
+
         internal fun findOutroStartMs(
             outroEnvelope: FloatArray,
             outroWindowStartMs: Long,
@@ -393,11 +425,15 @@ class DjAudioAnalyzer @Inject constructor(
             0.6f
         }
 
+        val coreStartMs = coreStartUs / 1_000L
+        val peakDropMs = findPeakDropMs(core.envelope, coreStartMs, bpm, globalPhaseMs, durationMs)
+
         return DjAudioFeatures(
             songId = song.id,
             bpm = bpm,
             beatPhaseMs = globalPhaseMs,
             dropCueInMs = cueInMs,
+            peakDropMs = peakDropMs,
             outroStartMs = outroStartMs,
             averageEnergy = avgEnergy,
             camelotKey = core.camelotKey,

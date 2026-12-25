@@ -17,16 +17,16 @@ enum class DjMood(
     PARTY(
         displayName = "Fiesta",
         emoji = "🔥",
-        subtitle = "Mashups armónicos Mid/Side, Filter+Echo y Drop Cuts",
+        subtitle = "Tomorrowland / Club: Fake-Out Drops, Loop Rolls y Mashups",
         targetMinBpm = 100,
-        targetMaxBpm = 140,
-        defaultTransitionMs = 14_000,
-        defaultMixStyle = DjMixStyle.MASHUP_BLEND
+        targetMaxBpm = 142,
+        defaultTransitionMs = 14_500,
+        defaultMixStyle = DjMixStyle.ACAPELLA_DROP
     ),
     SAD(
         displayName = "Triste",
         emoji = "🌧️",
-        subtitle = "Transiciones suaves respetando letra e intro",
+        subtitle = "Transiciones emotivas respetando letra e intro",
         targetMinBpm = 62,
         targetMaxBpm = 98,
         defaultTransitionMs = 9_500,
@@ -35,29 +35,66 @@ enum class DjMood(
     CHILL(
         displayName = "Flow",
         emoji = "✨",
-        subtitle = "Mezclas armónicas por compases con 3-Band EQ",
+        subtitle = "Groove progresivo armónico con Mashups y Reverb Wash",
         targetMinBpm = 88,
         targetMaxBpm = 122,
-        defaultTransitionMs = 12_000,
-        defaultMixStyle = DjMixStyle.BASS_SWAP
+        defaultTransitionMs = 12_500,
+        defaultMixStyle = DjMixStyle.MASHUP_BLEND
     )
 }
 
+enum class DjEnergyPhase(val wireName: String, val label: String, val emoji: String, val levelText: String) {
+    WARM_UP("warm_up", "Warm-Up", "🌅", "6/10"),
+    BUILD_UP("build_up", "Build-Up", "📈", "8/10"),
+    PEAK_TIME("peak_time", "Peak Time", "💥", "10/10"),
+    COOLDOWN("cooldown", "Respiro", "🌊", "5/10");
+
+    companion object {
+        fun fromWire(raw: String?): DjEnergyPhase {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.wireName.equals(clean, ignoreCase = true) }
+                ?: when {
+                    clean.contains("warm", ignoreCase = true) -> WARM_UP
+                    clean.contains("build", ignoreCase = true) -> BUILD_UP
+                    clean.contains("peak", ignoreCase = true) || clean.contains("climax", ignoreCase = true) -> PEAK_TIME
+                    clean.contains("cool", ignoreCase = true) || clean.contains("respir", ignoreCase = true) -> COOLDOWN
+                    else -> BUILD_UP
+                }
+        }
+
+        fun forTrackPosition(index: Int, mood: DjMood): DjEnergyPhase {
+            if (mood == DjMood.SAD) return COOLDOWN
+            return when (index % 16) {
+                in 0..2 -> WARM_UP
+                in 3..6 -> BUILD_UP
+                in 7..11 -> PEAK_TIME
+                in 12..13 -> COOLDOWN
+                else -> PEAK_TIME
+            }
+        }
+    }
+}
+
 enum class DjMixStyle(val wireName: String, val label: String, val defaultBars: Int) {
-    MASHUP_BLEND("mashup_blend", "Mashup Vocal/Base", 8),
-    FILTER_ECHO_OUT("filter_echo_out", "Filter + Echo Out", 4),
-    BASS_SWAP("bass_swap", "3-Band Bass Swap", 4),
-    DROP_CUT("drop_cut", "Drop Cut", 2),
-    SMOOTH_FADE("smooth_fade", "Smooth Fade", 4);
+    ACAPELLA_DROP("acapella_drop", "🎤 Acapella + Drop", 8),
+    FAKEOUT_DROP("fakeout_drop", "🤯 Fake-Out Drop", 4),
+    LOOP_PITCH_DROP("loop_pitch_drop", "🔁 Loop Roll + Drop", 4),
+    MASHUP_BLEND("mashup_blend", "🔥 Mashup Vocal/Base", 8),
+    FILTER_ECHO_OUT("filter_echo_out", "🌀 Filter + Reverb Echo", 4),
+    BASS_SWAP("bass_swap", "🎛️ 3-Band Bass Swap", 4),
+    SMOOTH_FADE("smooth_fade", "🌊 Respiro Suave", 4);
 
     companion object {
         fun fromWire(raw: String?): DjMixStyle {
             val clean = raw?.trim().orEmpty()
             return entries.firstOrNull { it.wireName.equals(clean, ignoreCase = true) }
                 ?: when {
+                    clean.contains("acapella", ignoreCase = true) -> ACAPELLA_DROP
+                    clean.contains("fake", ignoreCase = true) -> FAKEOUT_DROP
+                    clean.contains("loop", ignoreCase = true) || clean.contains("roll", ignoreCase = true) -> LOOP_PITCH_DROP
                     clean.contains("mash", ignoreCase = true) -> MASHUP_BLEND
-                    clean.contains("echo", ignoreCase = true) || clean.contains("filter", ignoreCase = true) -> FILTER_ECHO_OUT
-                    clean.contains("drop", ignoreCase = true) || clean.contains("cut", ignoreCase = true) -> DROP_CUT
+                    clean.contains("echo", ignoreCase = true) || clean.contains("filter", ignoreCase = true) || clean.contains("reverb", ignoreCase = true) -> FILTER_ECHO_OUT
+                    clean.contains("drop", ignoreCase = true) || clean.contains("cut", ignoreCase = true) -> FAKEOUT_DROP
                     clean.contains("smooth", ignoreCase = true) || clean.contains("fade", ignoreCase = true) -> SMOOTH_FADE
                     else -> BASS_SWAP
                 }
@@ -66,26 +103,26 @@ enum class DjMixStyle(val wireName: String, val label: String, val defaultBars: 
 }
 
 enum class DjMixIntensity(val label: String) {
-    CLUB_PRO("Club Pro"),
-    LONG_MASHUPS("Mashups Pro"),
+    CLUB_PRO("Festival Pro"),
+    LONG_MASHUPS("Mashups Locos"),
     GENTLE("Suave")
 }
 
 enum class DjLiveFxPad(val label: String, val emoji: String) {
     BASS_KILL("Bass Kill", "🎛️"),
-    FILTER_SWEEP("Filter FX", "🌀"),
+    LOOP_ROLL("Loop 1/4", "🔁"),
+    FILTER_SWEEP("Filter+Rev", "🌀"),
     ECHO_WASH("Echo Dub", "🔊"),
     VOCAL_FOCUS("Acapella", "🎤")
 }
 
 /**
- * Camelot Wheel harmonic mixing utility (standard in VirtualDJ, Rekordbox, Mixed In Key).
+ * Camelot Wheel harmonic mixing utility (VirtualDJ / Rekordbox / Mixed In Key standard).
  * Format: "1A".."12A" (Minor) and "1B".."12B" (Major).
  */
 object CamelotWheel {
     private val REGEX = Regex("^([1-9]|1[0-2])([AB])$")
 
-    // Mapping pitch class (0=C, 1=C#, ..., 11=B) to Camelot Major (B) and Minor (A)
     private val MAJOR_TO_CAMELOT = arrayOf(
         "8B", "3B", "10B", "5B", "12B", "7B", "2B", "9B", "4B", "11B", "6B", "1B"
     )
@@ -103,14 +140,6 @@ object CamelotWheel {
         return match.groupValues[1].toInt() to match.groupValues[2][0]
     }
 
-    /**
-     * Returns harmonic compatibility score in [0f..1f]:
-     *  - 1.00f: Exact same key (e.g. 8A -> 8A)
-     *  - 0.94f: Adjacent wheel step ±1 (e.g. 8A -> 9A / 7A) or Relative Major/Minor (8A <-> 8B)
-     *  - 0.78f: Energy boost +2 (e.g. 8A -> 10A) or diagonal ±1 A<->B
-     *  - 0.45f: Neutral / distant
-     *  - 0.15f: Harmonic clash (tritone / semitone clash) — avoid long mashups, use Filter+Echo/Drop Cut!
-     */
     fun compatibilityScore(keyA: String?, keyB: String?): Float {
         val a = parse(keyA) ?: return 0.72f
         val b = parse(keyB) ?: return 0.72f
@@ -120,16 +149,32 @@ object CamelotWheel {
 
         return when {
             wheelDist == 0 && sameMode -> 1.00f
-            wheelDist == 0 && !sameMode -> 0.94f // Relative Major/Minor
-            wheelDist == 1 && sameMode -> 0.94f  // Perfect 5th / 4th smooth move
-            wheelDist == 2 && sameMode -> 0.78f  // Energy boost (+2)
-            wheelDist == 1 && !sameMode -> 0.74f // Mood shift diagonal
+            wheelDist == 0 && !sameMode -> 0.94f // Relative Major/Minor (8A <-> 8B)
+            wheelDist == 1 && sameMode -> 0.94f  // Perfect 5th / 4th (8A -> 9A / 7A)
+            wheelDist == 2 && sameMode -> 0.80f  // Energy Boost (+2, e.g. 8A -> 10A)
+            wheelDist == 1 && !sameMode -> 0.74f
             wheelDist == 3 && sameMode -> 0.50f
-            else -> 0.18f                        // Clash — better with Filter+Echo or Drop Cut
+            else -> 0.18f                        // Clash -> use Fake-Out Drop / Loop Roll / Filter+Echo
         }
     }
 
     fun isHarmonicMatch(keyA: String?, keyB: String?): Boolean = compatibilityScore(keyA, keyB) >= 0.74f
+
+    fun relationLabel(keyA: String?, keyB: String?): String {
+        val a = parse(keyA) ?: return "Armonía automática"
+        val b = parse(keyB) ?: return "Armonía automática"
+        val rawDist = abs(a.first - b.first)
+        val wheelDist = min(rawDist, 12 - rawDist)
+        val sameMode = a.second == b.second
+        return when {
+            wheelDist == 0 && sameMode -> "✨ Misma clave ($keyA)"
+            wheelDist == 0 && !sameMode -> "🔄 Relativa ($keyA ↔ $keyB)"
+            wheelDist == 1 && sameMode -> "✨ Armónico ($keyA → $keyB)"
+            wheelDist == 2 && sameMode -> "🚀 Energy Boost +2 ($keyA → $keyB)"
+            wheelDist == 1 -> "✨ Cambio modal ($keyA → $keyB)"
+            else -> "🤯 Corte sorpresa ($keyA → $keyB)"
+        }
+    }
 }
 
 @Immutable
@@ -138,6 +183,7 @@ data class DjAudioFeatures(
     val bpm: Float,
     val beatPhaseMs: Long,
     val dropCueInMs: Long,
+    val peakDropMs: Long = 0L,
     val outroStartMs: Long,
     val averageEnergy: Float,
     val camelotKey: String? = null,
@@ -148,9 +194,10 @@ data class DjAudioFeatures(
 data class DjTrackProfile(
     val songId: String,
     val estimatedBpm: Float,
-    val energy: Float, // 0f..1f
-    val sadnessScore: Float, // 0f..1f
+    val energy: Float,
+    val sadnessScore: Float,
     val suggestedCueInMs: Long,
+    val suggestedPeakDropMs: Long = 0L,
     val suggestedOutroLeadMs: Long,
     val beatPhaseMs: Long = 0L,
     val camelotKey: String? = null,
@@ -163,11 +210,15 @@ data class DjSetItem(
     val song: Song,
     val estimatedBpm: Float,
     val cueInMs: Long,
+    val peakDropMs: Long = 0L,
     val transitionDurationMs: Int,
     val mixStyle: DjMixStyle,
+    val energyPhase: DjEnergyPhase = DjEnergyPhase.BUILD_UP,
+    val stemPlan: String? = null,
+    val wowFactor: String? = null,
     val djComment: String? = null,
     val beatPhaseMs: Long = 0L,
-    val outroLeadMs: Long = 14_000L,
+    val outroLeadMs: Long = 15_000L,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f,
     val isAudioAnalyzed: Boolean = false
@@ -206,8 +257,9 @@ sealed interface DjSessionState {
         val activeLiveFx: DjLiveFxPad? = null,
         val lastDjComment: String? = null,
         val poweredByGemini: Boolean = false,
-        val voiceEnabled: Boolean = true,
+        val voiceEnabled: Boolean = false,
         val beatmatchEnabled: Boolean = true,
+        val clubFastPacingEnabled: Boolean = true,
         val mixIntensity: DjMixIntensity = DjMixIntensity.CLUB_PRO,
         val waveNumber: Int = 1,
         val isRefillingWave: Boolean = false
