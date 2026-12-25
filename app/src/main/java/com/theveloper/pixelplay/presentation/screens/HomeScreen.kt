@@ -143,14 +143,8 @@ fun HomeScreen(
     val statsViewModel: StatsViewModel = hiltViewModel()
     val settingsUiState by settingsViewModel.uiState.collectAsStateWithLifecycle()
     val dailyMixSongs by playerViewModel.dailyMixSongs.collectAsStateWithLifecycle()
-    val personalDjState by playerViewModel.personalDjState.collectAsStateWithLifecycle()
     var showPersonalDjSheet by remember { mutableStateOf(false) }
-    val allSongsForRecent by playerViewModel.allSongsFlow.collectAsStateWithLifecycle()
-    val recentlyAddedSongs = remember(allSongsForRecent) {
-        allSongsForRecent
-            .sortedByDescending { it.dateAdded }
-            .take(12)
-    }
+    val recentlyAddedSongs by playerViewModel.recentlyAddedSongsFlow.collectAsStateWithLifecycle()
     val curatedYourMixSongs by playerViewModel.yourMixSongs.collectAsStateWithLifecycle()
     val homeMixPreviewSongs by playerViewModel.homeMixPreviewSongs.collectAsStateWithLifecycle()
     val playbackHistory by playerViewModel.playbackHistory.collectAsStateWithLifecycle()
@@ -460,11 +454,12 @@ fun HomeScreen(
                     }
                 }
 
-                // Personal AI DJ Card (Fiesta / Triste / Flow — local songs only)
+                // Personal AI DJ Card (isolated state collection so DJ updates never recompose HomeScreen)
                 item(
                     key = "personal_ai_dj_card",
                     contentType = "personal_ai_dj_card"
                 ) {
+                    val personalDjState by playerViewModel.personalDjState.collectAsStateWithLifecycle()
                     com.theveloper.pixelplay.presentation.components.PersonalDjHomeCard(
                         djState = personalDjState,
                         onQuickStartMood = { mood ->
@@ -589,6 +584,7 @@ fun HomeScreen(
         }
     }
     if (showPersonalDjSheet) {
+        val personalDjState by playerViewModel.personalDjState.collectAsStateWithLifecycle()
         com.theveloper.pixelplay.presentation.components.PersonalDjSheet(
             djState = personalDjState,
             onStartMood = { mood -> playerViewModel.startPersonalDj(mood) },

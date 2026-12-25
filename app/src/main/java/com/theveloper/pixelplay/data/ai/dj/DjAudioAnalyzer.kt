@@ -44,12 +44,13 @@ class DjAudioAnalyzer @Inject constructor(
 ) {
     companion object {
         private const val TAG = "DjAudioAnalyzer"
-        private const val CACHE_FILENAME = "dj_audio_features_v4.json"
+        private const val CACHE_FILENAME = "dj_audio_features_v5.json"
         private const val MAX_CACHE_ENTRIES = 600
         internal const val ENVELOPE_HOP_MS = 20 // 50 Hz onset envelope
-        private const val CORE_WINDOW_SEC = 24
-        private const val INTRO_WINDOW_SEC = 26
-        private const val OUTRO_WINDOW_SEC = 24
+        private const val CORE_WINDOW_SEC = 14
+        private const val INTRO_WINDOW_SEC = 16
+        private const val OUTRO_WINDOW_SEC = 14
+        private const val DISK_PERSIST_MIN_INTERVAL_MS = 8_000L
         private const val TARGET_CLUB_LOUDNESS_DB = -13.5f
 
         // Krumhansl-Schmuckler tonal key profiles (Major & Minor, starting at C=0)
@@ -230,30 +231,37 @@ class DjAudioAnalyzer @Inject constructor(
             val frameLen = 2048.coerceAtMost(samples.size)
             val stride = (samples.size / 6).coerceAtLeast(frameLen)
 
-            // Precompute frequencies for pitch classes 0..11 across octaves 3, 4, 5
-            // C3 = 130.8128 Hz (MIDI 48)
-            val freqs = Array(12) { pc ->
+            // Precompute Hann window ONCE (288x fewer cos() calls than inside the inner loop!)
+            val hann = DoubleArray(frameLen) { i ->
+                0.5 * (1.0 - cos(2.0 * PI * i / (frameLen - 1)))
+            }
+            val windowed = DoubleArray(frameLen)
+
+            // Precompute Goertzel coefficients for pitch classes 0..11 across octaves 3, 4, 5
+            val coeffs = Array(12) { pc ->
                 DoubleArray(3) { oct ->
                     val midi = 48 + oct * 12 + pc
-                    440.0 * 2.0.pow((midi - 69) / 12.0)
+                    val f = 440.0 * 2.0.pow((midi - 69) / 12.0)
+                    if (f >= sampleRate * 0.42) Double.NaN else 2.0 * cos(2.0 * PI * f / sampleRate)
                 }
             }
 
             var start = 0
             var framesProcessed = 0
             while (start + frameLen <= samples.size && framesProcessed < 8) {
+                for (i in 0 until frameLen) {
+                    windowed[i] = samples[start + i] * hann[i]
+                }
                 for (pc in 0 until 12) {
                     var pcMag = 0.0
+                    val pcCoeffs = coeffs[pc]
                     for (oct in 0 until 3) {
-                        val f = freqs[pc][oct]
-                        if (f >= sampleRate * 0.42) continue
-                        val omega = 2.0 * PI * f / sampleRate
-                        val coeff = 2.0 * cos(omega)
+                        val coeff = pcCoeffs[oct]
+                        if (coeff.isNaN()) continue
                         var s1 = 0.0
                         var s2 = 0.0
                         for (i in 0 until frameLen) {
-                            val win = 0.5 * (1.0 - cos(2.0 * PI * i / (frameLen - 1)))
-                            val s0 = samples[start + i] * win + coeff * s1 - s2
+                            val s0 = windowed[i] + coeff * s1 - s2
                             s2 = s1
                             s1 = s0
                         }
@@ -374,18 +382,25 @@ class DjAudioAnalyzer @Inject constructor(
             return bpm to phaseMs
         }
 
+        /**
+         * Pioneer / VirtualDJ Hot Cue #1 ("First Beat / First Kick") detector:
+         * Finds the first real rhythmic kick/beat in the intro snapped cleanly to the track's
+         * beat-grid phase, so Cue-Drops & Beatmatches hit with immediate punch on Beat 1 —
+         * while strictly guaranteeing we NEVER jump past [introVocalStartMs] (zero cut vocals!).
+         */
         internal fun findSmartCueInMs(
             introEnvelope: FloatArray,
             bpm: Float,
             beatPhaseMs: Long,
             songDurationMs: Long,
+            introVocalStartMs: Long = 10_000L,
             hopMs: Int = ENVELOPE_HOP_MS
         ): Long {
             if (introEnvelope.size < 20 || songDurationMs < 45_000L) return 0L
             val maxEnergy = introEnvelope.maxOrNull() ?: return 0L
             if (maxEnergy <= 1e-5f) return 0L
 
-            // ONLY trim dead silence at the very beginning (max 3.5s) — NEVER jump into singing!
+            // 1. Find where audible sound first begins (trim dead opening silence)
             val silenceThreshold = maxEnergy * 0.08f
             var firstAudioFrame = 0
             for (i in introEnvelope.indices) {
@@ -394,9 +409,39 @@ class DjAudioAnalyzer @Inject constructor(
                     break
                 }
             }
+            val firstAudioMs = (firstAudioFrame * hopMs).toLong()
 
-            val rawCueMs = (firstAudioFrame * hopMs).toLong()
-            return if (rawCueMs < 450L) 0L else rawCueMs.coerceIn(0L, 3_500L)
+            // If vocals begin almost immediately (< 1.8s), only trim dead silence so we NEVER clip a word
+            if (introVocalStartMs in 1L..1_799L) {
+                return if (firstAudioMs < 350L) 0L else firstAudioMs.coerceAtMost(introVocalStartMs)
+            }
+
+            // 2. Scan bass-weighted intro envelope for the FIRST real kick / rhythmic beat hit!
+            val kickThreshold = maxEnergy * 0.42f
+            val maxCueMs = minOf(12_000L, introVocalStartMs.coerceAtLeast(3_500L))
+            val maxScanFrame = ((maxCueMs / hopMs).toInt()).coerceAtMost(introEnvelope.lastIndex)
+            var firstKickFrame = -1
+            for (i in firstAudioFrame..maxScanFrame) {
+                if (introEnvelope[i] >= kickThreshold) {
+                    firstKickFrame = i
+                    break
+                }
+            }
+
+            if (firstKickFrame < 0) {
+                return if (firstAudioMs < 350L) 0L else firstAudioMs.coerceIn(0L, 3_500L)
+            }
+
+            // 3. Snap Hot Cue #1 cleanly onto the beat grid (`beatPhaseMs + k * beatMs`) right at/before the kick
+            val rawKickMs = (firstKickFrame * hopMs).toLong()
+            val beatMs = (60_000.0 / bpm.coerceIn(65f, 180f)).toLong().coerceAtLeast(250L)
+            val k = ((rawKickMs - beatPhaseMs).toDouble() / beatMs).roundToInt().coerceAtLeast(0)
+            var snappedCueMs = (beatPhaseMs + k * beatMs).coerceAtLeast(0L)
+            // Never cue past the first vocal syllable!
+            if (introVocalStartMs > 0L && snappedCueMs > introVocalStartMs) {
+                snappedCueMs = (snappedCueMs - beatMs).coerceAtLeast(firstAudioMs).coerceAtMost(introVocalStartMs)
+            }
+            return if (snappedCueMs < 350L) 0L else snappedCueMs.coerceIn(0L, maxCueMs)
         }
 
         /**
@@ -448,11 +493,11 @@ class DjAudioAnalyzer @Inject constructor(
                 lastEnergeticIdx--
             }
             val musicalEndMs = outroWindowStartMs + (lastEnergeticIdx * hopMs).toLong()
-            // Trigger smoothly ~8.5s before actual musical end (true outro, never mid-chorus)
-            val targetOutro = musicalEndMs - 8_500L
+            // Trigger ~13.5s before actual musical end so Track A STILL HAS LIVE DRUMS when mixing!
+            val targetOutro = musicalEndMs - 13_500L
             return targetOutro.coerceIn(
-                (songDurationMs * 78L) / 100L,
-                (songDurationMs - 4_500L).coerceAtLeast(10_000L)
+                (songDurationMs * 74L) / 100L,
+                (songDurationMs - 5_500L).coerceAtLeast(10_000L)
             )
         }
     }
@@ -467,19 +512,26 @@ class DjAudioAnalyzer @Inject constructor(
 
     private val gson = Gson()
     private val memoryCache = ConcurrentHashMap<String, DjAudioFeatures>()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val analyzerDispatcher = Dispatchers.IO.limitedParallelism(1)
     @Volatile
     private var diskLoaded = false
+    @Volatile
+    private var lastPersistAtMs = 0L
 
     fun getCached(songId: String): DjAudioFeatures? {
         ensureDiskCacheLoaded()
         return memoryCache[songId]
     }
 
-    suspend fun analyzeSong(song: Song): DjAudioFeatures? = withContext(Dispatchers.IO) {
+    suspend fun analyzeSong(song: Song): DjAudioFeatures? = withContext(analyzerDispatcher) {
         ensureDiskCacheLoaded()
         memoryCache[song.id]?.let { return@withContext it }
 
         if (!DjTrackAnalyzer.isLocalSong(song)) return@withContext null
+
+        // Run background PCM decoding at low OS thread priority so 120 Hz UI/RenderThread never drops frames
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
 
         val features = runCatching { extractAudioFeatures(song) }
             .onFailure { Timber.tag(TAG).d(it, "PCM analysis skipped for ${song.title}") }
@@ -487,7 +539,7 @@ class DjAudioAnalyzer @Inject constructor(
 
         if (features != null) {
             memoryCache[song.id] = features
-            persistDiskCache()
+            persistDiskCacheThrottled()
         }
         features
     }
@@ -503,13 +555,13 @@ class DjAudioAnalyzer @Inject constructor(
         val globalPhaseMs = ((coreStartUs / 1_000L) + corePhaseMs) % beatMs
 
         val intro = decodeWindow(song, startUs = 0L, durationSec = INTRO_WINDOW_SEC, detectKey = false)
-        val cueInMs = if (intro != null) {
-            findSmartCueInMs(intro.envelope, bpm, globalPhaseMs, durationMs)
+        val introVocalStartMs = if (intro != null) {
+            detectIntroVocalStartMs(intro.midVocalEnvelope, intro.sideEnvelope)
         } else {
             0L
         }
-        val introVocalStartMs = if (intro != null) {
-            detectIntroVocalStartMs(intro.midVocalEnvelope, intro.sideEnvelope)
+        val cueInMs = if (intro != null) {
+            findSmartCueInMs(intro.envelope, bpm, globalPhaseMs, durationMs, introVocalStartMs = introVocalStartMs)
         } else {
             0L
         }
@@ -759,11 +811,12 @@ class DjAudioAnalyzer @Inject constructor(
         if (diskLoaded) return
         synchronized(this) {
             if (diskLoaded) return
-            // Clean up legacy cache versions so every song re-analyzes with the new VAD & Auto-Gain
+            // Clean up legacy cache versions so every song gets Hot Cue #1 + Rhythm Outro + VAD
             listOf(
                 "dj_audio_features_v1.json",
                 "dj_audio_features_v2.json",
-                "dj_audio_features_v3.json"
+                "dj_audio_features_v3.json",
+                "dj_audio_features_v4.json"
             ).forEach { legacy ->
                 runCatching { File(context.cacheDir, legacy).takeIf { it.exists() }?.delete() }
             }
@@ -781,8 +834,17 @@ class DjAudioAnalyzer @Inject constructor(
         }
     }
 
-    private fun persistDiskCache() {
+    private fun persistDiskCacheThrottled() {
+        val now = System.currentTimeMillis()
+        if (lastPersistAtMs != 0L && now - lastPersistAtMs < DISK_PERSIST_MIN_INTERVAL_MS) {
+            return
+        }
         synchronized(this) {
+            val nowLocked = System.currentTimeMillis()
+            if (lastPersistAtMs != 0L && nowLocked - lastPersistAtMs < DISK_PERSIST_MIN_INTERVAL_MS) {
+                return
+            }
+            lastPersistAtMs = nowLocked
             runCatching {
                 val snapshot = if (memoryCache.size > MAX_CACHE_ENTRIES) {
                     memoryCache.entries.take(MAX_CACHE_ENTRIES).associate { it.key to it.value }

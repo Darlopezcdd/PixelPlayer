@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,10 +28,11 @@ import androidx.compose.ui.unit.dp
 import coil.size.Size
 import com.theveloper.pixelplay.data.model.Song
 import com.theveloper.pixelplay.utils.AudioQualityFormatter
+import kotlinx.collections.immutable.ImmutableList
 
 @Composable
 fun RecentlyAddedSection(
-    songs: List<Song>,
+    songs: ImmutableList<Song>,
     currentSongId: String?,
     onSongClick: (Song) -> Unit,
     modifier: Modifier = Modifier
@@ -74,7 +76,9 @@ fun RecentlyAddedSection(
                 key = { "recent_added_${it.id}" }
             ) { song ->
                 val isCurrent = song.id == currentSongId
-                val qualityBadge = AudioQualityFormatter.formatBadge(song)
+                val qualityBadge = remember(song.id, song.mimeType, song.sampleRate, song.bitrate) {
+                    AudioQualityFormatter.formatBadge(song)
+                }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (isCurrent) {
