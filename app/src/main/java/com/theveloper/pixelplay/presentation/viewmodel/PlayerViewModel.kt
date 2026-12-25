@@ -1176,6 +1176,23 @@ class PlayerViewModel @Inject constructor(
     // Library State - delegated to LibraryStateHolder
     val allSongsFlow: StateFlow<ImmutableList<Song>> = libraryStateHolder.allSongs
 
+    // Pre-sorted off the Main thread so HomeScreen never sorts the entire library during Composition
+    val recentlyAddedSongsFlow: StateFlow<ImmutableList<Song>> = libraryStateHolder.allSongs
+        .map { songs ->
+            if (songs.isEmpty()) {
+                persistentListOf()
+            } else {
+                songs.sortedByDescending { it.dateAdded }.take(12).toImmutableList()
+            }
+        }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = persistentListOf()
+        )
+
     // Genres StateFlow - delegated to LibraryStateHolder
     val genres: StateFlow<ImmutableList<Genre>> = libraryStateHolder.genres
         .stateIn(

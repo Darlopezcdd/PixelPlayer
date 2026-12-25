@@ -467,4 +467,89 @@ class DjEngineTest {
         )
         assertEquals(DjMixStyle.FILTER_ECHO_OUT, style)
     }
+
+    @Test
+    fun `Hot Cue 1 snaps to first real kick without ever cutting into intro vocals`() {
+        val hopMs = DjAudioAnalyzer.ENVELOPE_HOP_MS // 20ms
+        val env = FloatArray(600) { i ->
+            val tMs = i * hopMs
+            when {
+                tMs < 1_000 -> 0.01f // dead silence
+                tMs < 4_000 -> 0.18f // soft ambient pad
+                else -> 0.90f        // drums / kick drop at 4000ms!
+            }
+        }
+        // Vocals start at 8000ms -> Hot Cue #1 should jump right to ~4000ms (first kick on 120 BPM beat grid!)
+        val cueWithRoom = DjAudioAnalyzer.findSmartCueInMs(
+            introEnvelope = env,
+            bpm = 120f, // 500ms beat
+            beatPhaseMs = 0L,
+            songDurationMs = 200_000L,
+            introVocalStartMs = 8_000L,
+            hopMs = hopMs
+        )
+        assertEquals(4_000L, cueWithRoom)
+
+        // Vocals start at 1200ms -> must NEVER jump past singing!
+        val cueEarlyVocal = DjAudioAnalyzer.findSmartCueInMs(
+            introEnvelope = env,
+            bpm = 120f,
+            beatPhaseMs = 0L,
+            songDurationMs = 200_000L,
+            introVocalStartMs = 1_200L,
+            hopMs = hopMs
+        )
+        assertTrue(cueEarlyVocal <= 1_200L, "Must never cue past vocal start ($cueEarlyVocal > 1200)")
+    }
+
+    @Test
+    fun `Auto-Sync PLL computes signed beat phase error and nudges decks into lock`() {
+        // 120 BPM -> beatMs = 500ms. Deck A beat at 1000ms, Deck B is 40ms ahead (1040ms) -> err = +40ms -> slow B (< 1.0)
+        val errAhead = DjMixAutomation.computeWrappedPhaseErrorMs(
+            posAMs = 1_000L,
+            phaseAMs = 0L,
+            posBMs = 1_040L,
+            phaseBMs = 0L,
+            beatMs = 500L,
+            currentInSpeed = 1.0f
+        )
+        assertEquals(40f, errAhead, 0.5f)
+        assertTrue(DjMixAutomation.computePllNudgeFactor(errAhead) < 1.0f)
+
+        // Deck B is 35ms behind -> err = -35ms -> speed up B (> 1.0)
+        val errBehind = DjMixAutomation.computeWrappedPhaseErrorMs(
+            posAMs = 1_000L,
+            phaseAMs = 0L,
+            posBMs = 965L,
+            phaseBMs = 0L,
+            beatMs = 500L,
+            currentInSpeed = 1.0f
+        )
+        assertEquals(-35f, errBehind, 0.5f)
+        assertTrue(DjMixAutomation.computePllNudgeFactor(errBehind) > 1.0f)
+
+        // Locked within ±10ms -> neutral 1.0f (zero pitch wobble!)
+        assertEquals(1.0f, DjMixAutomation.computePllNudgeFactor(8f), 0.0001f)
+    }
+
+    @Test
+    fun `Genre Family Block Sequencing keeps coherent Reggaeton and Electronic blocks instead of random jumps`() {
+        val mixedLibrary = (1..6).map { makeSong("reg$it", "Perreo $it", "Reggaeton") } +
+            (1..6).map { makeSong("rock$it", "Guitar Anthem $it", "Rock") } +
+            (1..6).map { makeSong("regb$it", "Corrido $it", "Banda") }
+
+        val set = DjTrackAnalyzer.buildOfflineDjSetlist(
+            allSongs = mixedLibrary,
+            mood = DjMood.PARTY,
+            maxTracks = 10,
+            anchorFamily = DjGenreFamily.URBANO_REGGAETON,
+            random = Random(7)
+        )
+        assertEquals(10, set.size)
+        // First 5 tracks MUST stay coherently in URBANO_REGGAETON (no jarring Rock/Banda jump!)
+        assertTrue(
+            set.take(5).all { it.genreFamily == DjGenreFamily.URBANO_REGGAETON },
+            "Expected coherent Reggaeton opening block, got ${set.take(5).map { it.genreFamily }}"
+        )
+    }
 }

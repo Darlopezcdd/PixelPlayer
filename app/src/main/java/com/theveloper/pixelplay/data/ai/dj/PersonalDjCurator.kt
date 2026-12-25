@@ -40,24 +40,28 @@ class PersonalDjCurator @Inject constructor(
             profiled: Map<String, DjTrackProfile>,
             mood: DjMood,
             rng: Random,
+            anchorFamily: DjGenreFamily? = null,
             maxCandidates: Int = MAX_CATALOG_CANDIDATES
         ): List<Song> {
             val scoredPool = pool
                 .map { song ->
                     val prof = profiled[song.id] ?: DjTrackAnalyzer.profileSong(song)
-                    val rawScore = DjTrackAnalyzer.scoreForMood(prof, mood) + rng.nextFloat() * 0.25f
+                    val familyBoost = when {
+                        anchorFamily == null -> 0f
+                        prof.genreFamily == anchorFamily -> 0.45f
+                        anchorFamily.isCompatibleWith(prof.genreFamily) -> 0.15f
+                        else -> -0.35f
+                    }
+                    val rawScore = DjTrackAnalyzer.scoreForMood(prof, mood) + familyBoost + rng.nextFloat() * 0.12f
                     val safeScore = if (rawScore.isFinite()) rawScore else 0f
                     song to safeScore
                 }
                 .sortedByDescending { it.second }
                 .map { it.first }
 
-            val primaryLimit = (maxCandidates * 0.65f).toInt().coerceAtLeast(20)
-            val topMoodPicks = scoredPool.take(primaryLimit * 2).shuffled(rng).take(primaryLimit)
-            val topIds = topMoodPicks.mapTo(HashSet(topMoodPicks.size)) { it.id }
-            val discoveryPicks = scoredPool.filter { it.id !in topIds }.shuffled(rng)
-                .take((maxCandidates - topMoodPicks.size).coerceAtLeast(0))
-            return (topMoodPicks + discoveryPicks).take(maxCandidates)
+            // Strictly pick from the top mood & genre-coherent tier (NO random mismatched genre filler!)
+            val topPool = scoredPool.take((maxCandidates * 2).coerceAtMost(scoredPool.size))
+            return topPool.shuffled(rng).take(maxCandidates)
         }
     }
 
@@ -68,6 +72,7 @@ class PersonalDjCurator @Inject constructor(
         waveNumber: Int = 1,
         anchorBpm: Float? = null,
         anchorKey: String? = null,
+        anchorFamily: DjGenreFamily? = null,
         intensity: DjMixIntensity = DjMixIntensity.CLUB_PRO,
         cachedFeatures: Map<String, DjAudioFeatures> = emptyMap()
     ): CuratedDjSetResult = withContext(Dispatchers.Default) {
@@ -90,6 +95,7 @@ class PersonalDjCurator @Inject constructor(
             profiled = profiled,
             mood = mood,
             rng = rng,
+            anchorFamily = anchorFamily,
             maxCandidates = MAX_CATALOG_CANDIDATES
         )
 
@@ -97,7 +103,7 @@ class PersonalDjCurator @Inject constructor(
             val p = profiled[s.id]!!
             val durSec = (s.duration / 1000L).coerceAtLeast(30L)
             val keyField = p.camelotKey?.let { ""","k":"$it"""" }.orEmpty()
-            """{"id":"${s.id}","t":"${s.title.replace("\"", "'")}","a":"${s.displayArtist.replace("\"", "'")}","g":"${s.genre.orEmpty().replace("\"", "'")}","bpm":${p.estimatedBpm.toInt()}$keyField,"dur":$durSec}"""
+            """{"id":"${s.id}","t":"${s.title.replace("\"", "'")}","a":"${s.displayArtist.replace("\"", "'")}","fam":"${p.genreFamily.name}","g":"${s.genre.orEmpty().replace("\"", "'")}","bpm":${p.estimatedBpm.toInt()}$keyField,"dur":$durSec}"""
         }
 
         val intensityGuide = when (intensity) {
@@ -122,17 +128,18 @@ class PersonalDjCurator @Inject constructor(
             "Sesión fresca (#${rng.nextInt(1000, 9999)}): NO dispares los bangers máximos en la canción 1; haz Warm-Up -> Build-Up -> Peak Time -> Respiro -> Peak Time. Nunca repitas artista seguido."
         }
 
+        val familyHint = anchorFamily?.let { " Empieza obligatoriamente con la misma familia '${it.name}' (${it.label})." }.orEmpty()
         val prompt = """
-            ROL: Eres un DJ residente de excelente gusto musical en PixelPlayer (estilo Apple Music AutoMix / club elegante).
-            REGLAS DE ORO:
+            ROL: Eres un DJ open-format residente profesional de club (estilo VirtualDJ / Pioneer CDJ).
+            REGLAS ESTRICTAS DE COHESIÓN (PROHIBIDO PONER CANCIONES QUE NO PEGAN):
             1. SOLO usa canciones del CATÁLOGO LOCAL de abajo (mismo "id" exacto). Selecciona hasta $TARGET_SET_SIZE canciones.
-            2. COHESIÓN REAL: agrupa canciones del mismo género/vibra y BPM cercano para que el set fluya natural y SIN saltos bruscos ni canciones chocando.
-            3. ARMONÍA CAMELOT ('k'): prioriza misma clave, ±1 o relativa A<->B.
+            2. BLOQUES DE GÉNERO REALES: arma tandas seguidas de 4 a 5 canciones de la MISMA familia ("fam") y el MISMO estilo/vibra real (por ejemplo: 4-5 Reggaetón/Urbano seguidos -> puente limpio -> 4-5 Electrónica/Pop Dance). NUNCA saltes al azar entre géneros opuestos (ej. Reggaetón a Rock o Balada).$familyHint
+            3. BPM Y ARMONÍA: dentro de cada bloque mantén el BPM pegado (±6 BPM) y clave Camelot ('k') compatible.
             4. $moodInstructions
             5. $continuityHint
-            6. Valores válidos de "mixStyle": "bass_swap" (solo si BPM y género son casi iguales, 7s), "filter_echo_out" (si cambia el BPM o género, 4s limpio), "smooth_fade" (baladas/triste, 5s).
+            6. Valores válidos de "mixStyle": "bass_swap" (cuando BPM y familia empatan, 7-9s), "filter_echo_out" (Cue Drop al Golpe 1 cuando cambia género/BPM, 4s), "smooth_fade" (baladas/triste, 5s).
             7. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
-            {"tracks":[{"id":"...","bpm":96,"cueInSec":0,"transitionSec":7,"mixStyle":"bass_swap","energyPhase":"build_up"}]}
+            {"tracks":[{"id":"...","bpm":96,"cueInSec":0,"transitionSec":8,"mixStyle":"bass_swap","energyPhase":"build_up"}]}
 
             CATÁLOGO LOCAL:
             $catalogLines
@@ -170,6 +177,7 @@ class PersonalDjCurator @Inject constructor(
                 excludeSongIds = excludeSongIds,
                 anchorBpm = anchorBpm,
                 anchorKey = anchorKey,
+                anchorFamily = anchorFamily,
                 intensity = intensity,
                 cachedFeatures = cachedFeatures,
                 random = rng
@@ -215,7 +223,7 @@ class PersonalDjCurator @Inject constructor(
                             ?.takeIf { it in 55f..190f } ?: profile.estimatedBpm
                     }
                     val cueInMs = if (profile.isAudioAnalyzed) {
-                        profile.suggestedCueInMs.coerceIn(0L, 3_500L)
+                        profile.suggestedCueInMs.coerceIn(0L, 12_000L)
                     } else {
                         0L
                     }
@@ -253,6 +261,7 @@ class PersonalDjCurator @Inject constructor(
                             outroLeadMs = profile.suggestedOutroLeadMs,
                             camelotKey = profile.camelotKey,
                             loudnessDb = profile.loudnessDb,
+                            genreFamily = profile.genreFamily,
                             isAudioAnalyzed = profile.isAudioAnalyzed
                         )
                     )

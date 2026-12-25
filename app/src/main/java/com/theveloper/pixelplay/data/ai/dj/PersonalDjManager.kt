@@ -42,7 +42,8 @@ class PersonalDjManager @Inject constructor(
         private const val MONITOR_POLL_MS = 400L
         private const val REFILL_THRESHOLD_TRACKS = 3
         private const val MAX_HISTORY_SIZE = 48
-        private const val PREANALYZE_LOOKAHEAD = 6
+        private const val PREANALYZE_LOOKAHEAD = 2
+        private const val PREANALYZE_BREATHER_MS = 450L
         private const val MIN_ADAPTIVE_MIX_MS = 2_200L
         private const val CLUB_FAST_PACING_MS = 92_000L
 
@@ -159,6 +160,7 @@ class PersonalDjManager @Inject constructor(
                     waveNumber = 1,
                     anchorBpm = anchorProfile.estimatedBpm,
                     anchorKey = anchorProfile.camelotKey,
+                    anchorFamily = anchorProfile.genreFamily,
                     intensity = mixIntensityPref,
                     cachedFeatures = cachedFeatures + (anchorFeatures?.let { mapOf(currentlyPlayingSong.id to it) } ?: emptyMap())
                 )
@@ -184,6 +186,7 @@ class PersonalDjManager @Inject constructor(
                     outroVocalEndMs = anchorProfile.outroVocalEndMs,
                     camelotKey = anchorProfile.camelotKey,
                     loudnessDb = anchorProfile.loudnessDb,
+                    genreFamily = anchorProfile.genreFamily,
                     isAudioAnalyzed = anchorProfile.isAudioAnalyzed
                 )
 
@@ -394,16 +397,17 @@ class PersonalDjManager @Inject constructor(
                 val smartCueIn = if (currentLive.mood == DjMood.SAD || (idx == 0 && currentLive.waveNumber == 1)) {
                     0L
                 } else {
-                    features.dropCueInMs.coerceIn(0L, 3_500L)
+                    features.dropCueInMs.coerceIn(0L, 12_000L)
                 }
                 val outroLead = if (features.outroVocalEndMs > 0L) {
-                    (item.song.duration - maxOf(features.outroStartMs, features.outroVocalEndMs))
-                        .coerceIn(4_500L, 11_000L)
+                    (item.song.duration - minOf(features.outroStartMs, features.outroVocalEndMs))
+                        .coerceIn(8_000L, 16_000L)
                 } else {
-                    (item.song.duration - features.outroStartMs).coerceIn(5_000L, 11_000L)
+                    (item.song.duration - features.outroStartMs).coerceIn(8_000L, 16_000L)
                 }
 
                 val prev = currentLive.setlist.getOrNull(idx - 1)
+                val updatedFamily = DjTrackAnalyzer.classifyGenreFamily(item.song, features)
                 val (style, durationMs) = DjTrackAnalyzer.chooseDynamicMixStyle(
                     mood = currentLive.mood,
                     intensity = currentLive.mixIntensity,
@@ -413,7 +417,9 @@ class PersonalDjManager @Inject constructor(
                     outgoingKey = prev?.camelotKey,
                     incomingKey = features.camelotKey,
                     bothAnalyzed = (prev?.isAudioAnalyzed == true),
-                    incomingIntroVocalMs = features.introVocalStartMs
+                    incomingIntroVocalMs = features.introVocalStartMs,
+                    outgoingFamily = prev?.genreFamily ?: updatedFamily,
+                    incomingFamily = updatedFamily
                 )
 
                 val updatedItem = targetItem.copy(
@@ -426,8 +432,9 @@ class PersonalDjManager @Inject constructor(
                     outroVocalEndMs = features.outroVocalEndMs,
                     camelotKey = features.camelotKey,
                     loudnessDb = features.loudnessDb,
+                    genreFamily = updatedFamily,
                     mixStyle = if (idx == currentLive.currentIndex) targetItem.mixStyle else style,
-                    stemPlan = if (idx == currentLive.currentIndex) targetItem.stemPlan else DjTrackAnalyzer.defaultStemPlanFor(style),
+                    stemPlan = if (idx == currentLive.currentIndex) targetItem.stemPlan else "${updatedFamily.label} · ${DjTrackAnalyzer.defaultStemPlanFor(style)}",
                     transitionDurationMs = if (idx == currentLive.currentIndex) targetItem.transitionDurationMs else durationMs,
                     isAudioAnalyzed = true
                 )
@@ -435,6 +442,8 @@ class PersonalDjManager @Inject constructor(
                 val newList = currentLive.setlist.toMutableList()
                 newList[idx] = updatedItem
                 _state.value = currentLive.copy(setlist = newList)
+                // Give UI & audio threads a breather between background song analyses
+                delay(PREANALYZE_BREATHER_MS)
             }
         }
     }
@@ -463,6 +472,7 @@ class PersonalDjManager @Inject constructor(
                     waveNumber = nextWave,
                     anchorBpm = tail?.estimatedBpm,
                     anchorKey = tail?.camelotKey,
+                    anchorFamily = tail?.genreFamily,
                     intensity = live.mixIntensity,
                     cachedFeatures = cachedFeatures
                 )
@@ -581,7 +591,7 @@ class PersonalDjManager @Inject constructor(
         val position = player.currentPosition.coerceAtLeast(0L)
         val remainingMs = if (duration > 0L) (duration - position).coerceAtLeast(0L) else Long.MAX_VALUE
 
-        // Re-evaluate best musical transition using latest real analyzed BPMs, Camelot keys & VAD vocal gap
+        // Re-evaluate best musical transition using latest real analyzed BPMs, Camelot keys, family & VAD
         val (resolvedStyle, resolvedDurMs) = DjTrackAnalyzer.chooseDynamicMixStyle(
             mood = live.mood,
             intensity = live.mixIntensity,
@@ -591,12 +601,14 @@ class PersonalDjManager @Inject constructor(
             outgoingKey = currentItem.camelotKey,
             incomingKey = nextItem.camelotKey,
             bothAnalyzed = currentItem.isAudioAnalyzed && nextItem.isAudioAnalyzed,
-            incomingIntroVocalMs = nextItem.introVocalStartMs
+            incomingIntroVocalMs = nextItem.introVocalStartMs,
+            outgoingFamily = currentItem.genreFamily,
+            incomingFamily = nextItem.genreFamily
         )
 
         // Cap blend duration to the real vocal-free window so Track A & Track B voices NEVER collide
         val vocalFreeDurMs = if (resolvedStyle == DjMixStyle.BASS_SWAP && nextItem.isAudioAnalyzed) {
-            minOf(resolvedDurMs.toLong(), nextItem.introVocalStartMs.coerceAtLeast(4_500L)).toInt()
+            minOf(resolvedDurMs.toLong(), nextItem.introVocalStartMs.coerceAtLeast(5_500L)).toInt()
         } else {
             resolvedDurMs
         }
@@ -616,8 +628,12 @@ class PersonalDjManager @Inject constructor(
             dualPlayerEngine.setLiveFxPad(null)
         }
 
-        // Always start incoming track cleanly at its natural intro (only skipping dead opening silence <= 3.5s)
-        val effectiveCueInMs = nextItem.cueInMs.coerceIn(0L, 3_500L)
+        // Start incoming track right on its detected First-Beat Hot Cue #1 (0..12s, NEVER past singing!)
+        val effectiveCueInMs = if (live.mood == DjMood.SAD) {
+            0L
+        } else {
+            nextItem.cueInMs.coerceIn(0L, 12_000L)
+        }
 
         _state.value = live.copy(
             isMixingNow = true,

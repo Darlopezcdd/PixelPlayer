@@ -338,11 +338,6 @@ class MainActivity : ComponentActivity() {
                                         // Repository-backed setup completion updates the gate automatically.
                                     })
                                 } else {
-                                    val linuxConnectState by playerViewModel.linuxConnectState.collectAsStateWithLifecycle()
-                                    val isCarModeActive by playerViewModel.isCarModeActive.collectAsStateWithLifecycle()
-                                    val carModeAutoBt by playerViewModel.carModeAutoBluetooth.collectAsStateWithLifecycle()
-                                    val carPlayerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()
-                                    val carIsFavorite by playerViewModel.isCurrentSongFavorite.collectAsStateWithLifecycle()
                                     val swipeQueueActions = remember(playerViewModel) {
                                         com.theveloper.pixelplay.presentation.components.subcomps.SongSwipeQueueActions(
                                             onPlayNext = { song ->
@@ -384,27 +379,8 @@ class MainActivity : ComponentActivity() {
                                     ) {
                                         Box(modifier = Modifier.fillMaxSize()) {
                                             MainAppContent(playerViewModel, mainViewModel)
-                                            LinuxConnectOverlay(
-                                                state = linuxConnectState,
-                                                onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
-                                                onDismissBanner = { playerViewModel.linuxConnectSessionManager.dismissBannerForSession() },
-                                                onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
-                                                onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) }
-                                            )
-                                            if (isCarModeActive) {
-                                                com.theveloper.pixelplay.presentation.components.CarModeOverlay(
-                                                    song = carPlayerState.currentSong,
-                                                    isPlaying = carPlayerState.isPlaying,
-                                                    isFavorite = carIsFavorite,
-                                                    autoBluetoothEnabled = carModeAutoBt,
-                                                    onAutoBluetoothChange = { playerViewModel.setCarModeAutoBluetooth(it) },
-                                                    onPrevious = { playerViewModel.previousSong() },
-                                                    onPlayPause = { playerViewModel.playPause() },
-                                                    onNext = { playerViewModel.nextSong() },
-                                                    onToggleFavorite = { playerViewModel.toggleFavorite() },
-                                                    onExit = { playerViewModel.setCarModeActive(false) }
-                                                )
-                                            }
+                                            LinuxConnectOverlayHost(playerViewModel)
+                                            CarModeOverlayHost(playerViewModel)
                                         }
                                     }
                                 }
@@ -1319,4 +1295,37 @@ private class DynamicSmoothCornerShape(
             cachedOutline = it
         }
     }
+}
+
+@Composable
+private fun LinuxConnectOverlayHost(playerViewModel: PlayerViewModel) {
+    val linuxConnectState by playerViewModel.linuxConnectState.collectAsStateWithLifecycle()
+    LinuxConnectOverlay(
+        state = linuxConnectState,
+        onConnect = { playerViewModel.linuxConnectSessionManager.connect(it) },
+        onDismissBanner = { playerViewModel.linuxConnectSessionManager.dismissBannerForSession() },
+        onDisconnect = { playerViewModel.linuxConnectSessionManager.disconnect() },
+        onVolumeChange = { playerViewModel.linuxConnectSessionManager.sendVolume(it) }
+    )
+}
+
+@Composable
+private fun CarModeOverlayHost(playerViewModel: PlayerViewModel) {
+    val isCarModeActive by playerViewModel.isCarModeActive.collectAsStateWithLifecycle()
+    if (!isCarModeActive) return
+    val carModeAutoBt by playerViewModel.carModeAutoBluetooth.collectAsStateWithLifecycle()
+    val carPlayerState by playerViewModel.stablePlayerState.collectAsStateWithLifecycle()
+    val carIsFavorite by playerViewModel.isCurrentSongFavorite.collectAsStateWithLifecycle()
+    com.theveloper.pixelplay.presentation.components.CarModeOverlay(
+        song = carPlayerState.currentSong,
+        isPlaying = carPlayerState.isPlaying,
+        isFavorite = carIsFavorite,
+        autoBluetoothEnabled = carModeAutoBt,
+        onAutoBluetoothChange = { playerViewModel.setCarModeAutoBluetooth(it) },
+        onPrevious = { playerViewModel.previousSong() },
+        onPlayPause = { playerViewModel.playPause() },
+        onNext = { playerViewModel.nextSong() },
+        onToggleFavorite = { playerViewModel.toggleFavorite() },
+        onExit = { playerViewModel.setCarModeActive(false) }
+    )
 }

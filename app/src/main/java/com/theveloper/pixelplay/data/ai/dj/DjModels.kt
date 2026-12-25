@@ -75,14 +75,41 @@ enum class DjEnergyPhase(val wireName: String, val label: String, val emoji: Str
     }
 }
 
+enum class DjGenreFamily(val label: String) {
+    URBANO_REGGAETON("Urbano / Reggaetón"),
+    ELECTRONIC_CLUB("Electrónica / Club"),
+    TROPICAL_LATIN("Tropical / Salsa / Cumbia"),
+    POP_DANCE("Pop / Dance"),
+    HIPHOP_RAP("Hip-Hop / Trap"),
+    ROCK_ALTERNATIVE("Rock / Alternativo"),
+    REGIONAL_BANDA("Regional / Banda"),
+    BALLAD_CHILL("Balada / Chill"),
+    GENERAL("Mixto");
+
+    fun isCompatibleWith(other: DjGenreFamily): Boolean {
+        if (this == other || this == GENERAL || other == GENERAL) return true
+        return when (this) {
+            URBANO_REGGAETON -> other in setOf(POP_DANCE, HIPHOP_RAP, ELECTRONIC_CLUB, TROPICAL_LATIN)
+            ELECTRONIC_CLUB -> other in setOf(POP_DANCE, URBANO_REGGAETON)
+            POP_DANCE -> other in setOf(URBANO_REGGAETON, ELECTRONIC_CLUB, HIPHOP_RAP)
+            HIPHOP_RAP -> other in setOf(URBANO_REGGAETON, POP_DANCE)
+            TROPICAL_LATIN -> other in setOf(URBANO_REGGAETON, POP_DANCE)
+            ROCK_ALTERNATIVE -> other in setOf(POP_DANCE)
+            REGIONAL_BANDA -> other in setOf(TROPICAL_LATIN)
+            BALLAD_CHILL -> other in setOf(POP_DANCE)
+            GENERAL -> true
+        }
+    }
+}
+
 enum class DjMixStyle(val wireName: String, val label: String, val defaultBars: Int) {
-    ACAPELLA_DROP("acapella_drop", "🎤 Acapella + Drop", 8),
-    FAKEOUT_DROP("fakeout_drop", "🤯 Fake-Out Drop", 4),
-    LOOP_PITCH_DROP("loop_pitch_drop", "🔁 Loop Roll + Drop", 4),
-    MASHUP_BLEND("mashup_blend", "🔥 Mashup Vocal/Base", 8),
-    FILTER_ECHO_OUT("filter_echo_out", "🌀 Filter + Reverb Echo", 4),
-    BASS_SWAP("bass_swap", "🎛️ 3-Band Bass Swap", 4),
-    SMOOTH_FADE("smooth_fade", "🌊 Respiro Suave", 4);
+    ACAPELLA_DROP("acapella_drop", "🎤 Beatmatch + Bass Swap", 8),
+    FAKEOUT_DROP("fakeout_drop", "⚡ Cue Drop al Golpe 1", 4),
+    LOOP_PITCH_DROP("loop_pitch_drop", "⚡ Cue Drop al Golpe 1", 4),
+    MASHUP_BLEND("mashup_blend", "🎛️ Beatmatch + Bass Swap", 8),
+    FILTER_ECHO_OUT("filter_echo_out", "⚡ Cue Drop + Echo Tail", 4),
+    BASS_SWAP("bass_swap", "🎛️ Beatmatch + Bass Swap", 4),
+    SMOOTH_FADE("smooth_fade", "🌊 Transición Suave", 4);
 
     companion object {
         fun fromWire(raw: String?): DjMixStyle {
@@ -206,6 +233,7 @@ data class DjTrackProfile(
     val beatPhaseMs: Long = 0L,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f,
+    val genreFamily: DjGenreFamily = DjGenreFamily.GENERAL,
     val isAudioAnalyzed: Boolean = false
 )
 
@@ -227,6 +255,7 @@ data class DjSetItem(
     val outroVocalEndMs: Long = 0L,
     val camelotKey: String? = null,
     val loudnessDb: Float = -13.5f,
+    val genreFamily: DjGenreFamily = DjGenreFamily.GENERAL,
     val isAudioAnalyzed: Boolean = false
 )
 
