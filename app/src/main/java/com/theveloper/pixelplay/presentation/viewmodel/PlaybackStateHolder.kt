@@ -92,6 +92,18 @@ class PlaybackStateHolder @Inject constructor(
     private val _sliderUiMounted = MutableStateFlow(false)
     fun setSliderUiMounted(mounted: Boolean) {
         _sliderUiMounted.value = mounted
+        if (mounted) {
+            ensureProgressUpdatesRunning()
+        }
+    }
+
+    fun ensureProgressUpdatesRunning() {
+        if (progressJob?.isActive == true) return
+        val controller = activeLocalPlayer()
+        val hasRemote = castStateHolder.castSession.value?.remoteMediaClient != null
+        if (hasRemote || shouldSampleLocalProgress(controller)) {
+            startProgressUpdates()
+        }
     }
 
     // Internal State

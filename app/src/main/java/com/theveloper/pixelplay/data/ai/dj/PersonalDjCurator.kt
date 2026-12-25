@@ -17,10 +17,10 @@ data class CuratedDjSetResult(
 )
 
 /**
- * Uses PixelPlayer's configured AI provider (via [AiHandler]) as the DJ Brain & MC:
- * receives a rotated, non-repeating slice of ONLY local songs metadata, orders them for
- * harmonic/BPM/energy flow, chooses pro club transitions (`mashup_blend`, `filter_echo_out`,
- * `bass_swap`, `drop_cut`, `smooth_fade`), and writes short Spanish DJ intros.
+ * Uses PixelPlayer's configured AI provider (via [AiHandler]) as the Harmonic DJ Curator:
+ * receives a rotated, non-repeating slice of ONLY local songs metadata (including real PCM BPM
+ * and Camelot Key when analyzed), orders them for harmonic Camelot + BPM club flow, and chooses
+ * pro transitions (`mashup_blend`, `filter_echo_out`, `bass_swap`, `drop_cut`, `smooth_fade`).
  *
  * Gracefully falls back to [DjTrackAnalyzer.buildOfflineDjSetlist] when offline or no API key is set.
  */
@@ -69,6 +69,7 @@ class PersonalDjCurator @Inject constructor(
         excludeSongIds: Set<String> = emptySet(),
         waveNumber: Int = 1,
         anchorBpm: Float? = null,
+        anchorKey: String? = null,
         intensity: DjMixIntensity = DjMixIntensity.CLUB_PRO,
         cachedFeatures: Map<String, DjAudioFeatures> = emptyMap()
     ): CuratedDjSetResult = withContext(Dispatchers.Default) {
@@ -97,42 +98,43 @@ class PersonalDjCurator @Inject constructor(
         val catalogLines = candidates.joinToString("\n") { s ->
             val p = profiled[s.id]!!
             val durSec = (s.duration / 1000L).coerceAtLeast(30L)
-            """{"id":"${s.id}","t":"${s.title.replace("\"", "'")}","a":"${s.displayArtist.replace("\"", "'")}","g":"${s.genre.orEmpty().replace("\"", "'")}","bpm":${p.estimatedBpm.toInt()},"dur":$durSec}"""
+            val keyField = p.camelotKey?.let { ""","k":"$it"""" }.orEmpty()
+            """{"id":"${s.id}","t":"${s.title.replace("\"", "'")}","a":"${s.displayArtist.replace("\"", "'")}","g":"${s.genre.orEmpty().replace("\"", "'")}","bpm":${p.estimatedBpm.toInt()}$keyField,"dur":$durSec}"""
         }
 
         val intensityGuide = when (intensity) {
             DjMixIntensity.LONG_MASHUPS ->
-                "ESTILO MASHUPS PRO: prioriza transiciones largas 'mashup_blend' (13 a 18 segundos, montando la voz saliente sobre la base entrante) cuando los BPM estén a ±10 BPM, alternando con 'filter_echo_out' (10-12s)."
+                "ESTILO MASHUPS PRO: prioriza transiciones largas 'mashup_blend' (14-18s, Mid/Side voz sobre base) cuando BPM esté a ±11 y clave Camelot 'k' sea compatible (misma, ±1 o A<->B); si chocan en clave usa 'filter_echo_out'."
             DjMixIntensity.CLUB_PRO ->
-                "ESTILO CLUB PRO: combina los 4 estilos de discoteca según la energía: 'mashup_blend' (13-16s) para temas con BPM cercano, 'filter_echo_out' (9-12s) para barrido Pioneer con eco, 'bass_swap' (9-12s) para groove limpio, y 'drop_cut' (5-6s) para golpes sorpresa de fiesta."
+                "ESTILO CLUB PRO (VirtualDJ/Pioneer): alterna 'mashup_blend' (14-16s, si BPM y clave Camelot 'k' combinan), 'filter_echo_out' (9-12s), 'bass_swap' (10-12s) y 'drop_cut' (5s) para subidas de energía."
             DjMixIntensity.GENTLE ->
-                "ESTILO SUAVE: usa 'smooth_fade' (8-10s) y ocasionalmente 'filter_echo_out' suave (9s), respetando las letras."
+                "ESTILO SUAVE: usa 'smooth_fade' (8-10s) y 'filter_echo_out' suave, respetando las letras."
         }
 
         val moodInstructions = when (mood) {
-            DjMood.PARTY -> "MODO FIESTA: reggaeton, electrónica, dance, perreo, hits bailables, subiendo la energía por olas. Usa cueInSec entre 4 y 14s para saltar intros lentos."
-            DjMood.SAD -> "MODO TRISTE: baladas, nostalgia, desamor, canciones lentas y emotivas. Usa cueInSec=0 para respetar letras e intros."
+            DjMood.PARTY -> "MODO FIESTA: reggaeton, electrónica, dance, perreo, hits bailables, subiendo la energía por olas. Usa cueInSec entre 6 y 16s para entrar directo al ritmo."
+            DjMood.SAD -> "MODO TRISTE: baladas, nostalgia, desamor, canciones lentas y emotivas. Usa cueInSec=0 siempre."
             DjMood.CHILL -> "MODO FLOW: progresión orgánica y armónica de energía media-alta, sin cortes bruscos."
         }
 
         val continuityHint = if (anchorBpm != null) {
-            "Esta es la TANDA #$waveNumber de un set infinito en vivo: empieza cerca de ${anchorBpm.toInt()} BPM para enganchar con la canción actual y varía artistas."
+            val keyHint = anchorKey?.let { " y clave Camelot cerca de $it" }.orEmpty()
+            "TANDA #$waveNumber de set infinito: engancha cerca de ${anchorBpm.toInt()} BPM$keyHint y varía artistas."
         } else {
-            "Esta es una sesión fresca (#${rng.nextInt(1000, 9999)}): sorprende variando artistas y NO repitas el mismo artista seguido."
+            "Sesión fresca (#${rng.nextInt(1000, 9999)}): ordena por rueda Camelot ('k') + BPM progresivo y NO repitas el mismo artista seguido."
         }
 
         val prompt = """
-            Eres un DJ profesional de discoteca en PixelPlayer (estilo DJ Livi + Pioneer DJM).
+            Eres un DJ profesional de discoteca (VirtualDJ + Pioneer DJM) curando un set armónico en PixelPlayer.
             Reglas estrictas:
-            1. SOLO puedes usar canciones del catalogo LOCAL proporcionado abajo (mismo "id" exacto).
-            2. Selecciona hasta $TARGET_SET_SIZE canciones ordenadas por progresión fluida de BPM y energía.
+            1. SOLO usa canciones del catalogo LOCAL de abajo (mismo "id" exacto).
+            2. Selecciona hasta $TARGET_SET_SIZE canciones ordenadas por compatibilidad armónica (Camelot 'k') y BPM progresivo.
             3. $moodInstructions
             4. $intensityGuide
             5. $continuityHint
             6. Valores válidos de "mixStyle": "mashup_blend", "filter_echo_out", "bass_swap", "drop_cut", "smooth_fade".
-            7. Agrega "djComment" corto (1 frase natural de DJ en español, máximo 14 palabras) SOLO en la primera canción y cada 3-4 canciones (null en las demás).
-            8. Responde ÚNICAMENTE con un JSON válido (sin markdown ni texto extra) con esta estructura:
-            {"tracks":[{"id":"...","bpm":120,"cueInSec":6,"transitionSec":14,"mixStyle":"mashup_blend","djComment":"..."}]}
+            7. Responde ÚNICAMENTE con JSON válido (sin markdown ni texto extra):
+            {"tracks":[{"id":"...","bpm":120,"cueInSec":8,"transitionSec":15,"mixStyle":"mashup_blend"}]}
 
             CATALOGO LOCAL:
             $catalogLines
@@ -169,6 +171,7 @@ class PersonalDjCurator @Inject constructor(
                 maxTracks = TARGET_SET_SIZE,
                 excludeSongIds = excludeSongIds,
                 anchorBpm = anchorBpm,
+                anchorKey = anchorKey,
                 intensity = intensity,
                 cachedFeatures = cachedFeatures,
                 random = rng
@@ -222,15 +225,12 @@ class PersonalDjCurator @Inject constructor(
                     }
                     val mixStyle = DjMixStyle.fromWire(obj.get("mixStyle")?.takeIf { !it.isJsonNull }?.asString)
                     val defaultDur = when (mixStyle) {
-                        DjMixStyle.MASHUP_BLEND -> 15_000
-                        DjMixStyle.DROP_CUT -> 5_500
+                        DjMixStyle.MASHUP_BLEND -> 15_500
+                        DjMixStyle.DROP_CUT -> 5_000
                         else -> mood.defaultTransitionMs
                     }
                     val transitionMs = ((obj.get("transitionSec")?.takeIf { !it.isJsonNull }?.asInt?.times(1000))
-                        ?: defaultDur).coerceIn(4_500, 18_500)
-
-                    val comment = obj.get("djComment")?.takeIf { !it.isJsonNull }?.asString?.trim()
-                        ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?: defaultDur).coerceIn(4_200, 18_500)
 
                     add(
                         DjSetItem(
@@ -239,9 +239,11 @@ class PersonalDjCurator @Inject constructor(
                             cueInMs = if (isEmpty() && !isContinuationWave) 0L else cueInMs,
                             transitionDurationMs = transitionMs,
                             mixStyle = mixStyle,
-                            djComment = comment,
+                            djComment = null,
                             beatPhaseMs = profile.beatPhaseMs,
                             outroLeadMs = profile.suggestedOutroLeadMs,
+                            camelotKey = profile.camelotKey,
+                            loudnessDb = profile.loudnessDb,
                             isAudioAnalyzed = profile.isAudioAnalyzed
                         )
                     )

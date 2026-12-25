@@ -2,7 +2,7 @@ name: Build Phone APK (Release & OTA)
 
 on:
   push:
-    branches: [ master, develop ]
+    branches: [ master ]
     tags:
       - 'v*'
       - '*darlopc*'

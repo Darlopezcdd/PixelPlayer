@@ -17,23 +17,26 @@ import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.max
+import kotlin.math.cos
+import kotlin.math.log10
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Pure-local PCM audio analyzer for the Personal AI DJ.
+ * Pure-local Pro DJ PCM audio analyzer (VirtualDJ / Mixed In Key style, 0 API tokens).
  *
- * Uses Android's built-in [MediaExtractor] + [MediaCodec] to decode short windows of local audio
- * files on-device (0 API tokens, 0 external binaries) and compute:
- *  - True BPM via onset-flux autocorrelation (70..176 BPM, with octave disambiguation).
- *  - Downbeat / beat-grid phase offset (`beatPhaseMs`) for kick-to-kick beat alignment.
- *  - Smart Cue-In point (`dropCueInMs`) snapped to the beat grid after silent/ambient intros.
- *  - Real Outro trigger point (`outroStartMs`) before trailing silence/fade-out.
+ * Uses Android's built-in [MediaExtractor] + [MediaCodec] on [Dispatchers.IO] to compute:
+ *  1. Exact BPM via bass-weighted onset-flux autocorrelation with sub-frame parabolic interpolation.
+ *  2. Fractional-lag Beat-Grid Phase (`beatPhaseMs`) for kick-to-kick beat alignment.
+ *  3. Musical Camelot Key (`1A`..`12B`) via 12-bin Goertzel Chromagram + Krumhansl-Schmuckler profiles.
+ *  4. Integrated RMS Loudness (`loudnessDb`) for seamless Club Auto-Gain matching.
+ *  5. Beat-snapped Drop/Groove Cue-In (`dropCueInMs`) and True Outro Start (`outroStartMs`).
  *
- * Results are cached in memory and persisted to `cacheDir/dj_audio_features_v1.json`.
+ * Cached in memory and persisted to `cacheDir/dj_audio_features_v2.json`.
  */
 @Singleton
 class DjAudioAnalyzer @Inject constructor(
@@ -41,16 +44,129 @@ class DjAudioAnalyzer @Inject constructor(
 ) {
     companion object {
         private const val TAG = "DjAudioAnalyzer"
-        private const val CACHE_FILENAME = "dj_audio_features_v1.json"
+        private const val CACHE_FILENAME = "dj_audio_features_v2.json"
         private const val MAX_CACHE_ENTRIES = 600
         internal const val ENVELOPE_HOP_MS = 20 // 50 Hz onset envelope
-        private const val CORE_WINDOW_SEC = 26
-        private const val INTRO_WINDOW_SEC = 28
-        private const val OUTRO_WINDOW_SEC = 26
+        private const val CORE_WINDOW_SEC = 24
+        private const val INTRO_WINDOW_SEC = 26
+        private const val OUTRO_WINDOW_SEC = 24
+        private const val TARGET_CLUB_LOUDNESS_DB = -13.5f
+
+        // Krumhansl-Schmuckler tonal key profiles (Major & Minor, starting at C=0)
+        private val KS_MAJOR = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+        private val KS_MINOR = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
 
         /**
-         * Estimates BPM from a 50 Hz (20 ms hop) energy/onset envelope using half-wave rectified
-         * spectral-energy flux + lag autocorrelation with musical tempo prior.
+         * Computes a safe linear auto-gain multiplier so tracks of different mastering loudness
+         * blend smoothly at equal club volume without sudden jumps or clipping.
+         */
+        fun computeAutoGainLinear(loudnessDb: Float): Float {
+            if (!loudnessDb.isFinite() || loudnessDb < -45f || loudnessDb > 0f) return 1.0f
+            val diffDb = (TARGET_CLUB_LOUDNESS_DB - loudnessDb).coerceIn(-5.5f, 4.5f)
+            return 10.0.pow(diffDb / 20.0).toFloat().coerceIn(0.55f, 1.35f)
+        }
+
+        /**
+         * Estimates musical Camelot Key ("1A".."12B") from a 12-bin Pitch Class Profile (C..B)
+         * using Pearson correlation against Krumhansl-Schmuckler tonal templates.
+         */
+        internal fun detectCamelotKeyFromChroma(chroma12: DoubleArray): String? {
+            if (chroma12.size != 12) return null
+            val sum = chroma12.sum()
+            if (sum <= 1e-6 || !sum.isFinite()) return null
+
+            val norm = DoubleArray(12) { chroma12[it] / sum }
+            val meanX = norm.average()
+
+            fun pearson(profile: DoubleArray, shift: Int): Double {
+                val meanY = profile.average()
+                var num = 0.0
+                var denX = 0.0
+                var denY = 0.0
+                for (i in 0 until 12) {
+                    val x = norm[(i + shift) % 12] - meanX
+                    val y = profile[i] - meanY
+                    num += x * y
+                    denX += x * x
+                    denY += y * y
+                }
+                val denom = sqrt(denX * denY)
+                return if (denom > 1e-12) num / denom else -1.0
+            }
+
+            var bestScore = -2.0
+            var bestPitchClass = 0
+            var bestIsMajor = true
+
+            for (pc in 0 until 12) {
+                val maj = pearson(KS_MAJOR, pc)
+                if (maj > bestScore) {
+                    bestScore = maj
+                    bestPitchClass = pc
+                    bestIsMajor = true
+                }
+                val minScore = pearson(KS_MINOR, pc)
+                if (minScore > bestScore) {
+                    bestScore = minScore
+                    bestPitchClass = pc
+                    bestIsMajor = false
+                }
+            }
+            return CamelotWheel.fromPitchClass(bestPitchClass, bestIsMajor)
+        }
+
+        /**
+         * Computes a 12-bin Chromagram (C..B) across octaves 3..5 (130 Hz .. 988 Hz) from mono PCM
+         * samples using fast Goertzel tone resonators.
+         */
+        internal fun computeChromaFromMonoPcm(samples: FloatArray, sampleRate: Int): DoubleArray {
+            val chroma = DoubleArray(12)
+            if (samples.size < 512 || sampleRate < 8000) return chroma
+
+            // Use a representative 2048-sample Hann-windowed frame (or strided frames)
+            val frameLen = 2048.coerceAtMost(samples.size)
+            val stride = (samples.size / 6).coerceAtLeast(frameLen)
+
+            // Precompute frequencies for pitch classes 0..11 across octaves 3, 4, 5
+            // C3 = 130.8128 Hz (MIDI 48)
+            val freqs = Array(12) { pc ->
+                DoubleArray(3) { oct ->
+                    val midi = 48 + oct * 12 + pc
+                    440.0 * 2.0.pow((midi - 69) / 12.0)
+                }
+            }
+
+            var start = 0
+            var framesProcessed = 0
+            while (start + frameLen <= samples.size && framesProcessed < 8) {
+                for (pc in 0 until 12) {
+                    var pcMag = 0.0
+                    for (oct in 0 until 3) {
+                        val f = freqs[pc][oct]
+                        if (f >= sampleRate * 0.42) continue
+                        val omega = 2.0 * PI * f / sampleRate
+                        val coeff = 2.0 * cos(omega)
+                        var s1 = 0.0
+                        var s2 = 0.0
+                        for (i in 0 until frameLen) {
+                            val win = 0.5 * (1.0 - cos(2.0 * PI * i / (frameLen - 1)))
+                            val s0 = samples[start + i] * win + coeff * s1 - s2
+                            s2 = s1
+                            s1 = s0
+                        }
+                        val power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+                        if (power > 0.0) pcMag += sqrt(power)
+                    }
+                    chroma[pc] += pcMag
+                }
+                start += stride
+                framesProcessed++
+            }
+            return chroma
+        }
+
+        /**
+         * Estimates BPM and fractional-lag downbeat phase from a 50 Hz (20 ms hop) energy envelope.
          */
         internal fun estimateBpmFromEnvelope(
             energyEnvelope: FloatArray,
@@ -60,7 +176,6 @@ class DjAudioAnalyzer @Inject constructor(
         ): Pair<Float, Long> {
             if (energyEnvelope.size < 80) return 118f to 0L
 
-            // Onset strength signal (half-wave rectified positive energy delta)
             val onset = FloatArray(energyEnvelope.size)
             var sumOnset = 0f
             for (i in 1 until energyEnvelope.size) {
@@ -72,7 +187,6 @@ class DjAudioAnalyzer @Inject constructor(
             val meanOnset = sumOnset / onset.size.coerceAtLeast(1)
             if (meanOnset <= 1e-6f) return 118f to 0L
 
-            // Remove DC bias for clean autocorrelation
             for (i in onset.indices) {
                 onset[i] = (onset[i] - meanOnset * 0.5f).coerceAtLeast(0f)
             }
@@ -92,7 +206,6 @@ class DjAudioAnalyzer @Inject constructor(
                 for (i in 0 until limit) {
                     corr += onset[i].toDouble() * onset[i + lag].toDouble()
                 }
-                // Also reinforce 2x lag (half-bar / bar periodicity) for rock-solid tempo lock
                 val doubleLag = lag * 2
                 if (doubleLag < onset.size - 10) {
                     var corr2 = 0.0
@@ -105,7 +218,6 @@ class DjAudioAnalyzer @Inject constructor(
                     corr /= limit.coerceAtLeast(1)
                 }
 
-                // Gentle perceptual tempo prior centered near 116 BPM to resolve half/double ambiguity
                 val candidateBpm = 60.0 * framesPerSec / lag
                 val prior = 1.0 - 0.14 * abs(candidateBpm - 116.0) / 60.0
                 val score = corr * prior.coerceIn(0.75, 1.05)
@@ -116,7 +228,6 @@ class DjAudioAnalyzer @Inject constructor(
                 }
             }
 
-            // Parabolic interpolation around bestLag for sub-frame BPM accuracy
             val refinedLag = if (bestLag in (minLag + 1) until maxLag) {
                 val y1 = lagScores[bestLag - 1]
                 val y2 = lagScores[bestLag]
@@ -134,7 +245,7 @@ class DjAudioAnalyzer @Inject constructor(
 
             val bpm = ((60.0 * framesPerSec) / refinedLag).toFloat().coerceIn(minBpm, maxBpm)
 
-            // Find strongest beat phase within [0, beatPeriodFrames) using fractional lag to avoid drift
+            // Fractional-lag beat-phase detector (zero drift across the full analysis window)
             val beatFrames = refinedLag.roundToInt().coerceAtLeast(1)
             var bestPhase = 0
             var bestPhaseEnergy = -1.0
@@ -160,10 +271,6 @@ class DjAudioAnalyzer @Inject constructor(
             return bpm to phaseMs
         }
 
-        /**
-         * Finds the smart Cue-In point (in ms) from the intro energy envelope, skipping dead
-         * silence or quiet ambient intros and snapping to the detected beat grid.
-         */
         internal fun findSmartCueInMs(
             introEnvelope: FloatArray,
             bpm: Float,
@@ -175,9 +282,8 @@ class DjAudioAnalyzer @Inject constructor(
             val maxEnergy = introEnvelope.maxOrNull() ?: return 0L
             if (maxEnergy <= 1e-5f) return 0L
 
-            // Smoothed 0.6s moving average to find where the beat/groove genuinely enters
             val window = (600 / hopMs).coerceAtLeast(4)
-            val threshold = maxEnergy * 0.42f
+            val threshold = maxEnergy * 0.44f
             var grooveFrame = 0
             for (i in 0 until (introEnvelope.size - window)) {
                 var sum = 0f
@@ -189,21 +295,15 @@ class DjAudioAnalyzer @Inject constructor(
             }
 
             val rawCueMs = (grooveFrame * hopMs).toLong()
-            // Don't skip too far into short tracks; cap at min(22s, 22% of duration)
             val maxAllowedCue = min(22_000L, (songDurationMs * 22L) / 100L)
             val boundedMs = rawCueMs.coerceIn(0L, maxAllowedCue)
             if (boundedMs < 1_500L) return 0L
 
-            // Snap cleanly to the nearest beat on the track's beat grid
             val beatMs = (60_000.0 / bpm.coerceIn(60f, 180f)).toLong().coerceAtLeast(250L)
             val beatsFromPhase = ((boundedMs - beatPhaseMs).toDouble() / beatMs).roundToInt().coerceAtLeast(0)
             return (beatPhaseMs + beatsFromPhase * beatMs).coerceIn(0L, maxAllowedCue)
         }
 
-        /**
-         * Finds where the song's energy begins dropping near the end so the DJ starts mixing
-         * BEFORE trailing silence or long fade-outs.
-         */
         internal fun findOutroStartMs(
             outroEnvelope: FloatArray,
             outroWindowStartMs: Long,
@@ -215,21 +315,25 @@ class DjAudioAnalyzer @Inject constructor(
             val peak = outroEnvelope.maxOrNull() ?: return defaultOutro
             if (peak <= 1e-5f) return defaultOutro
 
-            // Scan backwards from the end to find last frame with real musical energy (> 22% peak)
-            val silenceThreshold = peak * 0.22f
+            val silenceThreshold = peak * 0.24f
             var lastEnergeticIdx = outroEnvelope.lastIndex
             while (lastEnergeticIdx > 10 && outroEnvelope[lastEnergeticIdx] < silenceThreshold) {
                 lastEnergeticIdx--
             }
             val musicalEndMs = outroWindowStartMs + (lastEnergeticIdx * hopMs).toLong()
-            // Start transition ~14s before actual musical end
-            val targetOutro = musicalEndMs - 14_000L
+            val targetOutro = musicalEndMs - 15_000L
             return targetOutro.coerceIn(
                 (songDurationMs * 60L) / 100L,
                 (songDurationMs - 6_000L).coerceAtLeast(10_000L)
             )
         }
     }
+
+    private data class DecodedWindow(
+        val envelope: FloatArray,
+        val loudnessDb: Float,
+        val camelotKey: String?
+    )
 
     private val gson = Gson()
     private val memoryCache = ConcurrentHashMap<String, DjAudioFeatures>()
@@ -260,33 +364,31 @@ class DjAudioAnalyzer @Inject constructor(
 
     private fun extractAudioFeatures(song: Song): DjAudioFeatures? {
         val durationMs = song.duration.coerceAtLeast(30_000L)
-        val coreStartUs = ((durationMs * 0.25).toLong().coerceIn(8_000L, 60_000L)) * 1_000L
-        val coreEnv = decodeLowBandEnvelope(song, startUs = coreStartUs, durationSec = CORE_WINDOW_SEC)
+        val coreStartUs = ((durationMs * 0.28).toLong().coerceIn(8_000L, 65_000L)) * 1_000L
+        val core = decodeWindow(song, startUs = coreStartUs, durationSec = CORE_WINDOW_SEC, detectKey = true)
             ?: return null
 
-        val (bpm, corePhaseMs) = estimateBpmFromEnvelope(coreEnv)
+        val (bpm, corePhaseMs) = estimateBpmFromEnvelope(core.envelope)
         val beatMs = (60_000.0 / bpm).toLong().coerceAtLeast(250L)
         val globalPhaseMs = ((coreStartUs / 1_000L) + corePhaseMs) % beatMs
 
-        // Intro window for true groove/drop Cue-In
-        val introEnv = decodeLowBandEnvelope(song, startUs = 0L, durationSec = INTRO_WINDOW_SEC)
-        val cueInMs = if (introEnv != null) {
-            findSmartCueInMs(introEnv, bpm, globalPhaseMs, durationMs)
+        val intro = decodeWindow(song, startUs = 0L, durationSec = INTRO_WINDOW_SEC, detectKey = false)
+        val cueInMs = if (intro != null) {
+            findSmartCueInMs(intro.envelope, bpm, globalPhaseMs, durationMs)
         } else {
             if (durationMs > 120_000L) 6_000L else 0L
         }
 
-        // Outro window for true musical ending
         val outroWinStartMs = (durationMs - OUTRO_WINDOW_SEC * 1000L).coerceAtLeast(0L)
-        val outroEnv = decodeLowBandEnvelope(song, startUs = outroWinStartMs * 1_000L, durationSec = OUTRO_WINDOW_SEC)
-        val outroStartMs = if (outroEnv != null) {
-            findOutroStartMs(outroEnv, outroWinStartMs, durationMs)
+        val outro = decodeWindow(song, startUs = outroWinStartMs * 1_000L, durationSec = OUTRO_WINDOW_SEC, detectKey = false)
+        val outroStartMs = if (outro != null) {
+            findOutroStartMs(outro.envelope, outroWinStartMs, durationMs)
         } else {
             (durationMs - 15_000L).coerceAtLeast(durationMs / 2L)
         }
 
-        val avgEnergy = if (coreEnv.isNotEmpty()) {
-            (coreEnv.average().toFloat() * 2.8f).coerceIn(0.1f, 0.99f)
+        val avgEnergy = if (core.envelope.isNotEmpty()) {
+            (core.envelope.average().toFloat() * 2.8f).coerceIn(0.1f, 0.99f)
         } else {
             0.6f
         }
@@ -297,15 +399,18 @@ class DjAudioAnalyzer @Inject constructor(
             beatPhaseMs = globalPhaseMs,
             dropCueInMs = cueInMs,
             outroStartMs = outroStartMs,
-            averageEnergy = avgEnergy
+            averageEnergy = avgEnergy,
+            camelotKey = core.camelotKey,
+            loudnessDb = core.loudnessDb
         )
     }
 
-    /**
-     * Decodes a window of a local track with [MediaExtractor] + [MediaCodec] and computes a
-     * 50 Hz (20 ms hop) bass-weighted RMS energy envelope without storing raw PCM in RAM.
-     */
-    private fun decodeLowBandEnvelope(song: Song, startUs: Long, durationSec: Int): FloatArray? {
+    private fun decodeWindow(
+        song: Song,
+        startUs: Long,
+        durationSec: Int,
+        detectKey: Boolean
+    ): DecodedWindow? {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -348,12 +453,21 @@ class DjAudioAnalyzer @Inject constructor(
             val targetFrames = (durationSec * 1000) / ENVELOPE_HOP_MS
             val envelope = ArrayList<Float>(targetFrames + 16)
 
+            // Collect compact downsampled mono PCM (~11 kHz) for fast Goertzel Chromagram key detection
+            val keyBufferLimit = 36_000
+            val keySamples = if (detectKey) FloatArray(keyBufferLimit) else FloatArray(0)
+            var keyWritePos = 0
+            var decimateStride = (sampleRate / 11_025).coerceAtLeast(1)
+            var decimateCounter = 0
+
             var samplesPerHop = (sampleRate * ENVELOPE_HOP_MS / 1000).coerceAtLeast(128)
             var hopSumSq = 0.0
             var hopCount = 0
-            // Simple 1-pole low-pass (~220 Hz) to emphasize kick drum & bassline hits
+            var fullSumSq = 0.0
+            var fullCount = 0L
+
             var lpState = 0f
-            var lpAlpha = (2.0 * Math.PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
+            var lpAlpha = (2.0 * PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
 
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
@@ -385,7 +499,8 @@ class DjAudioAnalyzer @Inject constructor(
                         if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                             sampleRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                             samplesPerHop = (sampleRate * ENVELOPE_HOP_MS / 1000).coerceAtLeast(128)
-                            lpAlpha = (2.0 * Math.PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
+                            decimateStride = (sampleRate / 11_025).coerceAtLeast(1)
+                            lpAlpha = (2.0 * PI * 220.0 / sampleRate.coerceAtLeast(8000)).toFloat().coerceIn(0.01f, 0.5f)
                         }
                         if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                             channelCount = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
@@ -405,7 +520,16 @@ class DjAudioAnalyzer @Inject constructor(
                                     mono += shortBuf.get(idx + c) / 32768f
                                 }
                                 mono /= channelCount
-                                // Combine low-pass kick emphasis (75%) + full-band energy (25%)
+                                fullSumSq += mono * mono
+                                fullCount++
+
+                                if (detectKey && keyWritePos < keyBufferLimit) {
+                                    if (decimateCounter % decimateStride == 0) {
+                                        keySamples[keyWritePos++] = mono
+                                    }
+                                    decimateCounter++
+                                }
+
                                 lpState += lpAlpha * (mono - lpState)
                                 val weighted = lpState * 0.75f + mono * 0.25f
                                 hopSumSq += weighted * weighted
@@ -429,7 +553,25 @@ class DjAudioAnalyzer @Inject constructor(
                 }
             }
 
-            return if (envelope.size >= 80) envelope.toFloatArray() else null
+            if (envelope.size < 80) return null
+
+            val rms = sqrt(fullSumSq / fullCount.coerceAtLeast(1L)).coerceAtLeast(1e-6)
+            val loudnessDb = (20.0 * log10(rms)).toFloat().coerceIn(-40f, -1f)
+
+            val camelotKey = if (detectKey && keyWritePos >= 4096) {
+                val effectiveSr = (sampleRate / decimateStride).coerceAtLeast(8000)
+                val trimmed = if (keyWritePos == keySamples.size) keySamples else keySamples.copyOf(keyWritePos)
+                val chroma = computeChromaFromMonoPcm(trimmed, effectiveSr)
+                detectCamelotKeyFromChroma(chroma)
+            } else {
+                null
+            }
+
+            return DecodedWindow(
+                envelope = envelope.toFloatArray(),
+                loudnessDb = loudnessDb,
+                camelotKey = camelotKey
+            )
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -448,7 +590,7 @@ class DjAudioAnalyzer @Inject constructor(
                     val map: Map<String, DjAudioFeatures>? = gson.fromJson(file.readText(), type)
                     map?.let { memoryCache.putAll(it) }
                 }.onFailure {
-                    Timber.tag(TAG).d(it, "Could not load DJ audio cache")
+                    Timber.tag(TAG).d(it, "Could not load DJ audio cache v2")
                 }
             }
             diskLoaded = true
